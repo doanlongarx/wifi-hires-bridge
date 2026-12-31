@@ -2653,10 +2653,19 @@ private fun ReceiverBentoDashboard(
                 val rxEffectiveFmt = if (fmt != null && fmt.captureMode == "SYSTEM_LIVE" && nowPlaying != null && nowPlaying.hasRealFormat) {
                     com.wifihires.audio.sender.ActiveMediaMetadataWatcher.mergeFormatWithNowPlaying(fmt, nowPlaying)
                 } else fmt
-                val rxTitle = nowPlaying?.title?.takeIf { it.isNotBlank() }
-                    ?: rxEffectiveFmt?.title?.takeIf { it.isNotBlank() && it != "Âm thanh toàn hệ thống (Live)" }
-                val rxArtist = nowPlaying?.artist?.takeIf { it.isNotBlank() }
-                    ?: rxEffectiveFmt?.artist?.takeIf { it.isNotBlank() && !it.contains("Real-time") && !it.contains("Mọi ứng dụng") }
+                val isDirectFile = rxEffectiveFmt?.captureMode == "DIRECT_FILE"
+                val rxTitle = if (isDirectFile) {
+                    rxEffectiveFmt?.title?.takeIf { it.isNotBlank() }
+                } else {
+                    rxEffectiveFmt?.title?.takeIf { it.isNotBlank() && it != "Âm thanh toàn hệ thống (Live)" }
+                        ?: nowPlaying?.title?.takeIf { it.isNotBlank() }
+                }
+                val rxArtist = if (isDirectFile) {
+                    rxEffectiveFmt?.artist?.takeIf { it.isNotBlank() }
+                } else {
+                    rxEffectiveFmt?.artist?.takeIf { it.isNotBlank() && !it.contains("Real-time") && !it.contains("Mọi ứng dụng") }
+                        ?: nowPlaying?.artist?.takeIf { it.isNotBlank() }
+                }
                 val rxHeadline = when {
                     rxTitle != null -> if (!rxArtist.isNullOrBlank()) "$rxTitle — $rxArtist" else rxTitle
                     rxEffectiveFmt != null -> rxEffectiveFmt.title.ifBlank { "Luồng âm thanh trực tiếp" }

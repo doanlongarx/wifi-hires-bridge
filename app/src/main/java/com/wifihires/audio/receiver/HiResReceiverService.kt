@@ -679,7 +679,7 @@ class HiResReceiverService : Service() {
                             (if (rxTitle != null) "$rxTitle · " else "") +
                                 "${merged.tier.badge} · ${merged.codecName} ${merged.formatRateLabel()} -> ${dacManager.dacName}"
                         )
-                    } else if (meta != null) {
+                    } else if (meta != null && base?.captureMode != "DIRECT_FILE") {
                         val qual = if (meta.rawSpecs.isNotBlank()) " · ${meta.rawSpecs}" else ""
                         updateNotification("${meta.title}$qual")
                     }

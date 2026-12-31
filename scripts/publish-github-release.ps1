@@ -51,7 +51,7 @@ if (-not $SkipBuild) {
         $env:JAVA_HOME = "D:\DevTools\jdk-21"
     }
     Write-Host "Building & testing release APK v$Version..."
-    & "$RepoRoot\gradlew.bat" testDebugUnitTest assembleRelease --no-daemon
+    & "$RepoRoot\gradlew.bat" testDebugUnitTest assembleRelease "-Pkotlin.incremental=false" --no-daemon
     if ($LASTEXITCODE -ne 0) { throw "Gradle build failed ($LASTEXITCODE)" }
     Copy-Item -Force (Join-Path $RepoRoot "app\build\outputs\apk\release\app-release.apk") $ApkOut
     Copy-Item -Force $ApkOut (Join-Path $RepoRoot "WiFi-HiRes-Bridge-v1.0.0.apk")

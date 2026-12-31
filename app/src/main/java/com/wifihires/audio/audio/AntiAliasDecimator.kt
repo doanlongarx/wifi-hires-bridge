@@ -11,6 +11,36 @@ import com.wifihires.audio.protocol.WifiAudioProtocol
  * to suppress high-frequency aliasing while preserving exact 1.0x pitch, tempo, and stereo phase.
  */
 object AntiAliasDecimator {
+    /**
+     * Picks the highest supported DAC hardware rate that divides [srcRateHz] cleanly (exact
+     * integer ratio: 1, 2, 4, 8), so 44.1-family Hi-Res (176.4 / 352.8 kHz) maps to 88.2 kHz
+     * instead of failing against a 96 kHz maxRateHz, while 192 / 384 kHz maps to 96 kHz.
+     */
+    fun pickBestTargetRate(
+        srcRateHz: Int,
+        supportedRatesHz: List<Int>,
+        fallbackMaxRateHz: Int = 0
+    ): Int {
+        if (srcRateHz <= 0) return 0
+        val sortedDesc = supportedRatesHz.filter { it > 0 }.distinct().sortedDescending()
+        if (sortedDesc.isNotEmpty()) {
+            // 1. Exact native rate match if DAC supports it
+            if (sortedDesc.contains(srcRateHz)) return srcRateHz
+            // 2. Highest exact integer sub-multiple supported by the DAC (e.g. 352.8->88.2, 192->96)
+            for (cand in sortedDesc) {
+                if (cand < srcRateHz && computeRatio(srcRateHz, cand) >= 2) return cand
+            }
+            // 3. Fallback: highest supported rate below source (handled by UAC Bresenham ASRC)
+            sortedDesc.firstOrNull { it < srcRateHz }?.let { return it }
+            return sortedDesc.first()
+        }
+        if (fallbackMaxRateHz > 0 && srcRateHz > fallbackMaxRateHz) {
+            val ratio = computeRatio(srcRateHz, fallbackMaxRateHz)
+            return if (ratio >= 2) srcRateHz / ratio else fallbackMaxRateHz
+        }
+        return srcRateHz
+    }
+
     fun computeRatio(srcRateHz: Int, hwRateHz: Int): Int {
         if (hwRateHz <= 0 || srcRateHz <= hwRateHz) return 1
         val ratio = Math.round(srcRateHz.toDouble() / hwRateHz.toDouble()).toInt()

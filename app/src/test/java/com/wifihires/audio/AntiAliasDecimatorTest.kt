@@ -64,4 +64,20 @@ class AntiAliasDecimatorTest {
         assertEquals("96 kHz/24-bit", valStr)
         assertEquals("Thực tế · Bypass TCP · 6144 kbps", lbl)
     }
+
+    @Test
+    fun picksBestIntegerTargetRateFor44kAnd48kFamilies() {
+        val dacX6Rates = listOf(44100, 48000, 88200, 96000)
+        assertEquals(44100, AntiAliasDecimator.pickBestTargetRate(44100, dacX6Rates, 96000))
+        assertEquals(96000, AntiAliasDecimator.pickBestTargetRate(96000, dacX6Rates, 96000))
+        assertEquals(96000, AntiAliasDecimator.pickBestTargetRate(192000, dacX6Rates, 96000))
+        assertEquals(96000, AntiAliasDecimator.pickBestTargetRate(384000, dacX6Rates, 96000))
+        assertEquals(88200, AntiAliasDecimator.pickBestTargetRate(176400, dacX6Rates, 96000))
+        assertEquals(88200, AntiAliasDecimator.pickBestTargetRate(352800, dacX6Rates, 96000))
+
+        val uac2Rates = listOf(44100, 48000, 88200, 96000, 176400, 192000)
+        assertEquals(192000, AntiAliasDecimator.pickBestTargetRate(192000, uac2Rates, 192000))
+        assertEquals(176400, AntiAliasDecimator.pickBestTargetRate(352800, uac2Rates, 192000))
+        assertEquals(96000, AntiAliasDecimator.pickBestTargetRate(192000, emptyList(), 96000))
+    }
 }

@@ -212,16 +212,31 @@ class HiResSenderService : Service() {
     }
 
     private fun onExternalNowPlayingChanged(meta: com.wifihires.audio.model.NowPlayingMeta?) {
-        // Only merge into live system stream (DIRECT_FILE already carries exact file metadata!)
+        // Only merge into live system stream (DIRECT_FILE & DIRECT_HIRES_BYPASS already carry exact native rate/bit!)
         val curTel = BridgeStateRepository.senderTelemetry.value
         if (curTel.isStreaming && curTel.mode == SenderMode.SYSTEM_LIVE) {
-            val base = systemCapturer?.activeFormat ?: curTel.activeFormat
-            if (base != null) {
-                val merged = ActiveMediaMetadataWatcher.mergeFormatWithNowPlaying(base, meta)
-                BridgeStateRepository.updateSenderTelemetry { it.copy(activeFormat = merged) }
+            val bypassFmt = curTel.activeFormat?.takeIf { directBypassActive.get() || it.captureMode == "DIRECT_HIRES_BYPASS" }
+            if (bypassFmt != null) {
+                val updated = if (meta != null) {
+                    bypassFmt.copy(
+                        title = meta.title.ifBlank { bypassFmt.title },
+                        artist = meta.artist.ifBlank { bypassFmt.artist },
+                        sourceAppLabel = meta.sourceAppLabel.ifBlank { bypassFmt.sourceAppLabel }
+                    )
+                } else bypassFmt
+                BridgeStateRepository.updateSenderTelemetry { it.copy(activeFormat = updated) }
                 val activeProfile = BridgeStateRepository.settings.value.streamProfile
-                val titleLabel = merged.title.ifBlank { activeProfile.label }
-                updateNotification("$titleLabel · ${merged.tier.badge} · ${merged.codecName} ${merged.formatRateLabel()}")
+                val titleLabel = updated.title.ifBlank { activeProfile.label }
+                updateNotification("$titleLabel · ${updated.tier.badge} · ${updated.codecName} ${updated.formatRateLabel()} -> ${updated.transportRateHz / 1000.0} kHz")
+            } else {
+                val base = systemCapturer?.activeFormat ?: curTel.activeFormat
+                if (base != null) {
+                    val merged = ActiveMediaMetadataWatcher.mergeFormatWithNowPlaying(base, meta)
+                    BridgeStateRepository.updateSenderTelemetry { it.copy(activeFormat = merged) }
+                    val activeProfile = BridgeStateRepository.settings.value.streamProfile
+                    val titleLabel = merged.title.ifBlank { activeProfile.label }
+                    updateNotification("$titleLabel · ${merged.tier.badge} · ${merged.codecName} ${merged.formatRateLabel()}")
+                }
             }
         }
         if (connected.get()) {
@@ -1206,13 +1221,18 @@ class HiResSenderService : Service() {
                         channels = srcFmt.channels.coerceIn(1, 2)
                         bitDepth = srcFmt.bitDepth.coerceIn(16, 32)
 
-                        // Match Receiver DAC max hardware rate cleanly via anti-aliased integer decimation
-                        // (e.g. 192 kHz -> 96 kHz for DAC-X6, keeping full 192/384 kHz for UAC2 DACs!)
+                        // Match Receiver DAC best integer-multiple hardware rate cleanly via anti-aliased decimation
+                        // (e.g. 192/384 kHz -> 96 kHz, 176.4/352.8 kHz -> 88.2 kHz for DAC-X6, keeping full native rate on UAC2 DACs!)
                         val remote = BridgeStateRepository.senderTelemetry.value.remoteTelemetry
+                        val supportedRates = remote?.supportedRatesHz.orEmpty()
                         val dacMaxRate = remote?.maxSampleRateHz?.takeIf { it > 0 }
-                            ?: remote?.supportedRatesHz?.maxOrNull() ?: 0
-                        val ratio = com.wifihires.audio.audio.AntiAliasDecimator.computeRatio(srcRateHz, dacMaxRate)
-                        targetWireRateHz = if (ratio >= 2) srcRateHz / ratio else srcRateHz
+                            ?: supportedRates.maxOrNull() ?: 0
+                        targetWireRateHz = com.wifihires.audio.audio.AntiAliasDecimator.pickBestTargetRate(
+                            srcRateHz = srcRateHz,
+                            supportedRatesHz = supportedRates,
+                            fallbackMaxRateHz = dacMaxRate
+                        )
+                        val ratio = com.wifihires.audio.audio.AntiAliasDecimator.computeRatio(srcRateHz, targetWireRateHz)
 
                         val np = BridgeStateRepository.nowPlaying.value
                         val resolvedTitle = srcFmt.title.ifBlank { np?.title.orEmpty() }
