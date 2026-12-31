@@ -824,7 +824,7 @@ private fun DaybaseHeroCard(
     dacMaxLine: String? = null
 ) {
     val isNarrow = LocalConfiguration.current.screenWidthDp < 500
-    val metricFontSize = if (isNarrow) 26.sp else 34.sp
+    val metricFontSize = if (isNarrow) 21.sp else 33.sp
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -879,7 +879,7 @@ private fun DaybaseHeroCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(if (isNarrow) 0.82f else 1f)) {
                     Text(
                         text = leftLabel.uppercase(),
                         color = SubInkOnOrange,
@@ -895,12 +895,12 @@ private fun DaybaseHeroCard(
                         color = InkOnOrange,
                         fontSize = metricFontSize,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-1.0).sp,
+                        letterSpacing = (-0.8).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Column(modifier = Modifier.weight(1.15f)) {
+                Column(modifier = Modifier.weight(if (isNarrow) 1.32f else 1.15f)) {
                     Text(
                         text = rightLabel.uppercase(),
                         color = SubInkOnOrange,
@@ -938,7 +938,7 @@ private fun DaybaseHeroCard(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         lineHeight = 14.5.sp,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1751,7 +1751,7 @@ private fun SenderBentoDashboard(
     val (txRightLabel, txRightVal) = com.wifihires.audio.audio.DacCatalogLookup.formatTransportMetric(
         fmt = effectiveFmt,
         profile = settings.streamProfile,
-        throughputKbps = if (telemetry.isStreaming) telemetry.throughputKbps else 0
+        throughputKbps = 0
     )
     val senderDacMaxLine = com.wifihires.audio.audio.DacCatalogLookup.formatDacMaxSummary(remote)
 
@@ -1762,7 +1762,7 @@ private fun SenderBentoDashboard(
                 remote.lockedSampleRateHz,
                 remote.lockedBitDepth
             )
-            "DAC Clock: $lockStr · Đệm ${remote.bufferMs}ms · Ping ${telemetry.rttMs}ms · $lock · Drop ${remote.underruns}"
+            "DAC Clock: $lockStr · ${telemetry.throughputKbps} kbps · Đệm ${remote.bufferMs}ms · Ping ${telemetry.rttMs}ms · $lock · Drop ${remote.underruns}"
         }
         nowPlaying != null && nowPlaying.rawSpecs.isNotBlank() ->
             "${nowPlaying.sourceAppLabel.ifBlank { "Nguồn" }}: ${nowPlaying.rawSpecs} · Ping ${telemetry.rttMs}ms"

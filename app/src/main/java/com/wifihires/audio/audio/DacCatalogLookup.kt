@@ -54,9 +54,9 @@ object DacCatalogLookup {
                 val model = parts[1].trim()
                 val sinad = if (parts.size >= 4) parts.last().trim().toIntOrNull() else null
                 val chip = if (parts.size >= 4 && sinad != null) {
-                    parts.subList(2, parts.size - 1).joinToString(",").trim()
+                    parts.subList(2, parts.size - 1).joinToString(",").trim().trimEnd(',', ';').trim()
                 } else {
-                    parts.subList(2, parts.size).joinToString(",").trim()
+                    parts.subList(2, parts.size).joinToString(",").trim().trimEnd(',', ';').trim()
                 }
                 if (brand.isEmpty() && model.isEmpty()) continue
                 val key = "${normalize(brand)}|${normalize(model)}"
@@ -122,11 +122,13 @@ object DacCatalogLookup {
         }
         val maxRate = if (remote.maxSampleRateHz > 0) remote.maxSampleRateHz else (remote.supportedRatesHz.maxOrNull() ?: 0)
         val maxBits = if (remote.maxBitDepth > 0) remote.maxBitDepth else remote.lockedBitDepth.takeIf { it > 0 } ?: 24
+        val cleanName = remote.dacName.replace(Regex("\\s+"), " ").trim()
+        val cleanChip = remote.dacChipName.trim().trimEnd(',', ';').trim()
         val capStr = if (maxRate > 0) formatRateBit(maxRate, maxBits) else "$maxBits-bit"
         val dopStr = if (remote.supportsDoP) " · DoP DSD" else ""
-        val chipStr = if (remote.dacChipName.isNotBlank()) " · ${remote.dacChipName}" else ""
+        val chipStr = if (cleanChip.isNotBlank()) " · $cleanChip" else ""
         val sinadStr = if (remote.dacSinadDb > 0) " (${remote.dacSinadDb} dB)" else ""
-        return "DAC tối đa: $capStr$dopStr · ${remote.dacName}$chipStr$sinadStr · $countLabel"
+        return "DAC tối đa: $capStr$dopStr · $cleanName$chipStr$sinadStr\nCơ sở dữ liệu: $totalModelCount mẫu DAC / $totalBrandCount hãng (Hires-DAC)"
     }
 
     /**
