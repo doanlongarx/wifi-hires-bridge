@@ -620,6 +620,11 @@ class UsbDacOutputManager(private val context: Context) {
 
     private fun publishDacStatus() {
         val caps = uacCaps ?: cachedUacCaps
+        val matched = if (isUsbDacPresent || (caps?.valid == true)) {
+            com.wifihires.audio.audio.DacCatalogLookup.identify(dacName)
+        } else null
+        val maxRate = caps?.maxSampleRateHz ?: caps?.supportedRatesHz?.maxOrNull() ?: 0
+        val maxBits = caps?.maxBitDepth ?: 0
         BridgeStateRepository.updateReceiverTelemetry { old ->
             old.copy(
                 dacConnected = isUsbDacPresent || (caps?.valid == true),
@@ -627,6 +632,10 @@ class UsbDacOutputManager(private val context: Context) {
                 backend = currentBackend,
                 lockedSampleRateHz = activeSampleRateHz,
                 lockedBitDepth = activeBitDepth,
+                maxSampleRateHz = maxRate,
+                maxBitDepth = maxBits,
+                dacChipName = matched?.chipName.orEmpty(),
+                dacSinadDb = matched?.sinadDb ?: 0,
                 isBitPerfect = isBitPerfect,
                 isDoP = isDoPActive,
                 supportsDoP = caps?.supportsDoP == true,

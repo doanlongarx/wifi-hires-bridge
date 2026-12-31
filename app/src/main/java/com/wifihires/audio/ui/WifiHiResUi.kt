@@ -820,8 +820,11 @@ private fun DaybaseHeroCard(
     rightValue: String,
     activeTier: AudioQualityTier?,
     peakLevel: Float,
-    statusFooter: String?
+    statusFooter: String?,
+    dacMaxLine: String? = null
 ) {
+    val isNarrow = LocalConfiguration.current.screenWidthDp < 500
+    val metricFontSize = if (isNarrow) 26.sp else 34.sp
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -829,9 +832,9 @@ private fun DaybaseHeroCard(
             .background(
                 Brush.linearGradient(listOf(Tangerine, TangerineDeep))
             )
-            .padding(horizontal = 22.dp, vertical = 20.dp)
+            .padding(horizontal = 22.dp, vertical = 18.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -842,9 +845,13 @@ private fun DaybaseHeroCard(
                     color = SubInkOnOrange,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.1.sp
+                    letterSpacing = 1.0.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 if (activeTier != null) {
+                    Spacer(Modifier.width(8.dp))
                     QualityTierBadge(tier = activeTier, large = false)
                 }
             }
@@ -852,7 +859,7 @@ private fun DaybaseHeroCard(
             Text(
                 text = headline,
                 color = InkOnOrange,
-                fontSize = 23.sp,
+                fontSize = if (isNarrow) 20.sp else 23.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = (-0.5).sp,
                 maxLines = 1,
@@ -867,45 +874,72 @@ private fun DaybaseHeroCard(
                     .background(InkOnOrange.copy(alpha = 0.14f))
             )
 
-            // Dual huge Daybase metrics (e.g. "48.0 kHz" | "4 ms")
+            // Dual Daybase metrics: Source kHz-Bit | Actual transport kHz-Bit per active mode
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = leftLabel.uppercase(),
                         color = SubInkOnOrange,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = leftValue,
                         color = InkOnOrange,
-                        fontSize = 36.sp,
+                        fontSize = metricFontSize,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-1.2).sp,
-                        maxLines = 1
+                        letterSpacing = (-1.0).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1.15f)) {
                     Text(
                         text = rightLabel.uppercase(),
                         color = SubInkOnOrange,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = rightValue,
                         color = InkOnOrange,
-                        fontSize = 36.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = (-1.0).sp,
-                        maxLines = 1
+                        fontSize = metricFontSize,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.8).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Full DAC max kHz/bit capability pill + Hires-DAC catalog count (synced on BOTH devices!)
+            if (!dacMaxLine.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(InkOnOrange.copy(alpha = 0.10f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = dacMaxLine,
+                        color = InkOnOrange,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 14.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -933,9 +967,9 @@ private fun DaybaseHeroCard(
                 Text(
                     text = statusFooter,
                     color = SubInkOnOrange,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1706,31 +1740,33 @@ private fun SenderBentoDashboard(
 
     val leftVal = when {
         effectiveFmt != null && effectiveFmt.isDsd && effectiveFmt.dsdRateHz > 0 -> "DSD${effectiveFmt.dsdRateHz / 44100}"
-        effectiveFmt != null -> {
-            val khz = if (effectiveFmt.sampleRateHz % 1000 == 0) "${effectiveFmt.sampleRateHz / 1000}" else "%.1f".format(effectiveFmt.sampleRateHz / 1000.0)
-            "$khz kHz"
+        effectiveFmt != null -> com.wifihires.audio.audio.DacCatalogLookup.formatKhz(effectiveFmt.sampleRateHz)
+        remote?.dacConnected == true -> {
+            val maxR = remote.maxSampleRateHz.takeIf { it > 0 } ?: (remote.supportedRatesHz.maxOrNull() ?: 96000)
+            com.wifihires.audio.audio.DacCatalogLookup.formatKhz(maxR)
         }
-        remote?.dacConnected == true -> "${remote.supportedRatesHz.maxOrNull()?.div(1000) ?: 96} kHz"
         else -> "0 kHz"
     }
 
-    val rightVal = when {
-        telemetry.isStreaming -> "${telemetry.rttMs} ms"
-        telemetry.connected -> "${telemetry.rttMs} ms"
-        else -> "Chờ"
-    }
+    val (txRightLabel, txRightVal) = com.wifihires.audio.audio.DacCatalogLookup.formatTransportMetric(
+        fmt = effectiveFmt,
+        profile = settings.streamProfile,
+        throughputKbps = if (telemetry.isStreaming) telemetry.throughputKbps else 0
+    )
+    val senderDacMaxLine = com.wifihires.audio.audio.DacCatalogLookup.formatDacMaxSummary(remote)
 
     val heroFooter = when {
         telemetry.isStreaming && remote != null -> {
-            val srcInfo = if (effectiveFmt != null && effectiveFmt.sourceSpecsLabel.isNotBlank()) {
-                "${effectiveFmt.sourceAppLabel.ifBlank { "Nguồn" }}: ${effectiveFmt.sourceSpecsLabel} · "
-            } else ""
             val lock = if (remote.isBitPerfect) "BIT-PERFECT" else remote.backend.label
-            "${srcInfo}${remote.dacName} · $lock · ${remote.lockedSampleRateHz / 1000}kHz/${remote.lockedBitDepth}b · ${telemetry.throughputKbps} kbps · Drop ${remote.underruns}"
+            val lockStr = com.wifihires.audio.audio.DacCatalogLookup.formatRateBit(
+                remote.lockedSampleRateHz,
+                remote.lockedBitDepth
+            )
+            "DAC Clock: $lockStr · Đệm ${remote.bufferMs}ms · Ping ${telemetry.rttMs}ms · $lock · Drop ${remote.underruns}"
         }
         nowPlaying != null && nowPlaying.rawSpecs.isNotBlank() ->
-            "${nowPlaying.sourceAppLabel.ifBlank { "Nguồn" }}: ${nowPlaying.rawSpecs}"
-        telemetry.connected -> "Đã kết nối ${telemetry.targetName} (${telemetry.targetIp}) · AirPlay2 FEC + NACK sẵn sàng"
+            "${nowPlaying.sourceAppLabel.ifBlank { "Nguồn" }}: ${nowPlaying.rawSpecs} · Ping ${telemetry.rttMs}ms"
+        telemetry.connected -> "Đã kết nối ${telemetry.targetName} (${telemetry.targetIp}) · Ping ${telemetry.rttMs}ms"
         else -> telemetry.errorMessage ?: "Tự dò mọi máy nhận Wi-Fi Hi-Res (USB DAC) trong cùng mạng Wi-Fi"
     }
 
@@ -1761,13 +1797,14 @@ private fun SenderBentoDashboard(
                         "WI-FI HI-RES · ${activeProfile.label} (${activeProfile.shortSpec})"
                     },
                     headline = heroHeadline,
-                    leftLabel = if (effectiveFmt != null) "${effectiveFmt.codecName} · ${effectiveFmt.bitDepth}-bit" else "Tần số mẫu DAC",
+                    leftLabel = if (effectiveFmt != null) "${effectiveFmt.codecName} · ${effectiveFmt.bitDepth}-bit (Nguồn)" else "Tần số mẫu DAC",
                     leftValue = leftVal,
-                    rightLabel = "Độ trễ Wi-Fi (Ping)",
-                    rightValue = rightVal,
+                    rightLabel = txRightLabel,
+                    rightValue = if (telemetry.isStreaming || telemetry.connected) txRightVal else "Chờ",
                     activeTier = effectiveFmt?.tier,
                     peakLevel = telemetry.peakLevel,
-                    statusFooter = heroFooter
+                    statusFooter = heroFooter,
+                    dacMaxLine = senderDacMaxLine
                 )
             }
 
@@ -2598,11 +2635,23 @@ private fun ReceiverBentoDashboard(
                 }
                 val rxSourceLeftVal = if (rxEffectiveFmt != null && rxEffectiveFmt.sourceSpecsLabel.isNotBlank()) {
                     if (rxEffectiveFmt.isDsd && rxEffectiveFmt.dsdRateHz > 0) "DSD${rxEffectiveFmt.dsdRateHz / 44100}"
-                    else {
-                        val khz = if (rxEffectiveFmt.sampleRateHz % 1000 == 0) "${rxEffectiveFmt.sampleRateHz / 1000}" else "%.1f".format(rxEffectiveFmt.sampleRateHz / 1000.0)
-                        "$khz kHz"
-                    }
+                    else com.wifihires.audio.audio.DacCatalogLookup.formatKhz(rxEffectiveFmt.sampleRateHz)
                 } else lockRateStr
+
+                val (rxRightLabel, rxRightVal) = com.wifihires.audio.audio.DacCatalogLookup.formatTransportMetric(
+                    fmt = rxEffectiveFmt,
+                    profile = activeProfile
+                )
+                val rxDacMaxLine = com.wifihires.audio.audio.DacCatalogLookup.formatDacMaxSummary(telemetry)
+                val rxLockLine = if (telemetry.senderConnected) {
+                    val lockStr = com.wifihires.audio.audio.DacCatalogLookup.formatRateBit(
+                        telemetry.lockedSampleRateHz,
+                        telemetry.lockedBitDepth
+                    )
+                    "DAC Clock: $lockStr · Đệm ${telemetry.bufferMs}ms · Từ ${telemetry.senderName.ifBlank { telemetry.senderIp }} · Drop ${telemetry.underruns}"
+                } else {
+                    "IP nhận: ${localIps.joinToString(", ").ifBlank { "Chưa có Wi-Fi" }} · ${telemetry.dacName}"
+                }
 
                 DaybaseHeroCard(
                     eyebrow = when {
@@ -2614,18 +2663,12 @@ private fun ReceiverBentoDashboard(
                     headline = rxHeadline,
                     leftLabel = rxSourceLeftLabel,
                     leftValue = rxSourceLeftVal,
-                    rightLabel = "DAC Clock · Đệm ${telemetry.bufferMs}ms",
-                    rightValue = if (rxEffectiveFmt != null && rxEffectiveFmt.sourceSpecsLabel.isNotBlank()) "$lockRateStr/$bitStr" else bitStr,
+                    rightLabel = rxRightLabel,
+                    rightValue = if (telemetry.senderConnected) rxRightVal else bitStr,
                     activeTier = rxEffectiveFmt?.tier,
                     peakLevel = telemetry.peakLevel,
-                    statusFooter = if (telemetry.senderConnected) {
-                        val srcStr = if (rxEffectiveFmt != null && rxEffectiveFmt.sourceSpecsLabel.isNotBlank()) {
-                            "${rxEffectiveFmt.sourceAppLabel.ifBlank { "Nguồn" }}: ${rxEffectiveFmt.sourceSpecsLabel} · "
-                        } else ""
-                        "${srcStr}Từ ${telemetry.senderName.ifBlank { telemetry.senderIp }} · ${telemetry.backend.label} · Drop ${telemetry.underruns}"
-                    } else {
-                        "IP nhận: ${localIps.joinToString(", ").ifBlank { "Chưa có Wi-Fi" }} · ${telemetry.dacName}"
-                    }
+                    statusFooter = rxLockLine,
+                    dacMaxLine = rxDacMaxLine
                 )
             }
 

@@ -206,6 +206,10 @@ object WifiAudioProtocol {
             put("backend", t.backend.name)
             put("lockedRateHz", t.lockedSampleRateHz)
             put("lockedBitDepth", t.lockedBitDepth)
+            put("maxRateHz", t.maxSampleRateHz)
+            put("maxBitDepth", t.maxBitDepth)
+            put("dacChipName", t.dacChipName)
+            put("dacSinadDb", t.dacSinadDb)
             put("isBitPerfect", t.isBitPerfect)
             put("isDoP", t.isDoP)
             put("supportsDoP", t.supportsDoP)
@@ -234,6 +238,10 @@ object WifiAudioProtocol {
             backend = backend,
             lockedSampleRateHz = obj.optInt("lockedRateHz", 0),
             lockedBitDepth = obj.optInt("lockedBitDepth", 0),
+            maxSampleRateHz = obj.optInt("maxRateHz", 0),
+            maxBitDepth = obj.optInt("maxBitDepth", 0),
+            dacChipName = obj.optString("dacChipName", ""),
+            dacSinadDb = obj.optInt("dacSinadDb", 0),
             isBitPerfect = obj.optBoolean("isBitPerfect", false),
             isDoP = obj.optBoolean("isDoP", false),
             supportsDoP = obj.optBoolean("supportsDoP", false),
