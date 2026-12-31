@@ -1300,6 +1300,15 @@ private fun StreamProfileCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = profile.maxFormatSpec,
+                        color = if (selected) InkOnOrange else Tangerine,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(Modifier.width(10.dp))
                 Box(
@@ -1359,6 +1368,16 @@ private fun StreamProfileCard(
                         color = subColor,
                         fontSize = 11.sp,
                         lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = profile.maxFormatSpec,
+                        color = if (selected) InkOnOrange else Tangerine,
+                        fontSize = 10.5.sp,
+                        lineHeight = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
