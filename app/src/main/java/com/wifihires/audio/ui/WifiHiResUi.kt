@@ -852,7 +852,11 @@ private fun DaybaseHeroCard(
                 )
                 if (activeTier != null) {
                     Spacer(Modifier.width(8.dp))
-                    QualityTierBadge(tier = activeTier, large = false)
+                    QualityTierBadge(
+                        tier = activeTier,
+                        large = false,
+                        onOrangeBackground = true
+                    )
                 }
             }
 
@@ -1107,17 +1111,24 @@ private fun BentoTile(
 fun QualityTierBadge(
     tier: AudioQualityTier,
     modifier: Modifier = Modifier,
-    large: Boolean = false
+    large: Boolean = false,
+    onOrangeBackground: Boolean = false
 ) {
-    val brush = if (tier == AudioQualityTier.MASTER_DSD) {
-        Brush.horizontalGradient(listOf(tier.primaryColor, tier.secondaryColor))
+    val borderBrush = if (tier == AudioQualityTier.MASTER_DSD) {
+        Brush.horizontalGradient(listOf(if (onOrangeBackground) Color(0xFFFFFFFF) else tier.primaryColor, tier.secondaryColor))
     } else {
         Brush.horizontalGradient(listOf(tier.primaryColor, tier.primaryColor))
     }
+    val textColor = if (onOrangeBackground) InkOnOrange else tier.primaryColor
+    val shape = RoundedCornerShape(50)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(brush)
+            .clip(shape)
+            .border(
+                width = if (onOrangeBackground) 1.8.dp else 1.5.dp,
+                brush = borderBrush,
+                shape = shape
+            )
             .padding(
                 horizontal = if (large) 14.dp else 10.dp,
                 vertical = if (large) 6.dp else 4.dp
@@ -1125,10 +1136,12 @@ fun QualityTierBadge(
     ) {
         Text(
             text = tier.badge,
-            color = tier.textColor,
+            color = textColor,
             fontSize = if (large) 13.sp else 10.sp,
             fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.5.sp
+            letterSpacing = 0.5.sp,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
