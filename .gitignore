@@ -1,0 +1,20 @@
+# Gradle & Android build artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+.DS_Store
+Thumbs.db
+
+# Generated release binaries & logs
+*.apk
+*.aab
+*.ap_
+*.dex
+logs/
+captures/
+*.log

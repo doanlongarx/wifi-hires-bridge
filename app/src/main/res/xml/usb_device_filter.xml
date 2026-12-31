@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Match USB Audio Class (class=1) devices -->
+    <usb-device class="1" />
+    <!-- Also match composite USB Audio devices (class=0, interface-level UAC) -->
+    <usb-device class="0" />
+</resources>

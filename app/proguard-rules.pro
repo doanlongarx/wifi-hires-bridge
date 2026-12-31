@@ -1,0 +1,3 @@
+-keep class com.wifihires.audio.audio.NativeAudioEngine { *; }
+-keep class com.wifihires.audio.audio.NativeDecoderInfo { *; }
+-keep class com.wifihires.audio.audio.NativeUsbCapabilities { *; }
