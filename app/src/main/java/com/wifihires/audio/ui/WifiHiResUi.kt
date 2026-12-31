@@ -1766,7 +1766,7 @@ private fun SenderBentoDashboard(
         else -> "Chọn máy nhận DAC để phát"
     }
 
-    val effectiveFmt = if (isSysLive && nowPlaying != null && nowPlaying.hasRealFormat && fmt != null) {
+    val effectiveFmt = if (isSysLive && fmt?.captureMode != "DIRECT_HIRES_BYPASS" && nowPlaying != null && nowPlaying.hasRealFormat && fmt != null) {
         com.wifihires.audio.sender.ActiveMediaMetadataWatcher.mergeFormatWithNowPlaying(fmt, nowPlaying)
     } else fmt
 
@@ -1783,7 +1783,9 @@ private fun SenderBentoDashboard(
     val (txRightLabel, txRightVal) = com.wifihires.audio.audio.DacCatalogLookup.formatTransportMetric(
         fmt = effectiveFmt,
         profile = settings.streamProfile,
-        throughputKbps = 0
+        throughputKbps = 0,
+        lockedRateHz = remote?.lockedSampleRateHz ?: 0,
+        lockedBitDepth = remote?.lockedBitDepth ?: 0
     )
     val senderDacMaxLine = com.wifihires.audio.audio.DacCatalogLookup.formatDacMaxSummary(remote)
 
@@ -2672,7 +2674,9 @@ private fun ReceiverBentoDashboard(
 
                 val (rxRightLabel, rxRightVal) = com.wifihires.audio.audio.DacCatalogLookup.formatTransportMetric(
                     fmt = rxEffectiveFmt,
-                    profile = activeProfile
+                    profile = activeProfile,
+                    lockedRateHz = telemetry.lockedSampleRateHz,
+                    lockedBitDepth = telemetry.lockedBitDepth
                 )
                 val rxDacMaxLine = com.wifihires.audio.audio.DacCatalogLookup.formatDacMaxSummary(telemetry)
                 val rxLockLine = if (telemetry.senderConnected) {

@@ -191,7 +191,7 @@ enum class StreamProfile(
         notifLabel = "Audiophile",
         subtitle = "Đường truyền TCP Bit-Exact tối đa · 0 resample · Chất lượng cao nhất",
         shortSpec = "Bit-Exact · 180ms",
-        maxFormatSpec = "Tối đa Live: 48 kHz / 24-bit+ (Float32) · File: 384 kHz / 32-bit · DSD",
+        maxFormatSpec = "Hires-DAC Bypass: tới 384 kHz/32b · App khác: 48 kHz/24b+ · File: DSD",
         targetLatencyMs = 180,
         useTcpForLive = true,
         lowLatencyUsb = false,

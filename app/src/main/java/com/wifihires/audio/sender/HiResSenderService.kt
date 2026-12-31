@@ -184,11 +184,16 @@ class HiResSenderService : Service() {
     private val paused = AtomicBoolean(false)
     private val userWantsConnected = AtomicBoolean(false)
     private val userWantsSystemLive = AtomicBoolean(false)
+    private val directBypassActive = AtomicBoolean(false)
     private val reconnecting = AtomicBoolean(false)
     private val pendingSeekMs = AtomicLong(-1L)
     private val seqCounter = AtomicInteger(0)
     private val profileSwitchSeq = AtomicInteger(0)
     @Volatile private var activeStreamProfile: StreamProfile? = null
+    @Volatile private var lastSystemLiveHeader: WifiAudioProtocol.StreamHeaderPayload? = null
+    @Volatile private var localBypassServer: java.net.ServerSocket? = null
+    @Volatile private var localBypassClient: Socket? = null
+    private var localBypassAcceptThread: Thread? = null
     @Volatile private var savedProjectionCode: Int = Activity.RESULT_CANCELED
     @Volatile private var savedProjectionData: Intent? = null
 
@@ -710,6 +715,12 @@ class HiResSenderService : Service() {
 
         val fmt = transportFmt
         val useTcpBitExact = activeProfile.useTcpForLive || (fmt.wireFormat == WifiAudioProtocol.WIRE_PCM_F32_LE)
+        lastSystemLiveHeader = header
+        if (activeProfile == StreamProfile.AUDIOPHILE_MASTER) {
+            startLocalBypassServer()
+        } else {
+            stopLocalBypassServer()
+        }
 
         streamThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -809,6 +820,14 @@ class HiResSenderService : Service() {
                         Thread.sleep(1)
                         continue
                     }
+                    // When Hires-DAC is actively streaming raw native Hi-Res (96/192/384 kHz) via
+                    // localhost bypass (127.0.0.1:49213), drop AudioPlaybackCapture frames so the
+                    // DAC receives 100% pure unresampled Hi-Res without double-audio!
+                    if (directBypassActive.get()) {
+                        paceOriginNs = System.nanoTime()
+                        framesSinceOrigin = 0L
+                        continue
+                    }
 
                     // Only guard against extreme standby runaway (> 2x real-time when completely silent)
                     val gotFrames = (n / bytesPerFrame).toLong()
@@ -906,7 +925,9 @@ class HiResSenderService : Service() {
                 try { nackThread?.interrupt() } catch (_: Exception) {}
                 capturer.stop()
                 if (Thread.currentThread() === streamThread) {
+                    stopLocalBypassServer()
                     activeStreamProfile = null
+                    lastSystemLiveHeader = null
                     // Safety: always ensure REMOTE_SUBMIX route is released so OBE speaker works immediately!
                     SystemAudioCapturer.setRemoteSubmixConnected(false)
                     restoreLocalSpeaker()
@@ -1088,9 +1109,11 @@ class HiResSenderService : Service() {
     }
 
     private fun stopActiveStream(releaseProjection: Boolean = true) {
+        stopLocalBypassServer()
         streaming.set(false)
         paused.set(false)
         activeStreamProfile = null
+        lastSystemLiveHeader = null
         try { systemCapturer?.stop() } catch (_: Exception) {}
         systemCapturer = null
         if (releaseProjection) {
@@ -1106,6 +1129,199 @@ class HiResSenderService : Service() {
             restoreLocalSpeaker()
             BridgeStateRepository.updateSenderTelemetry {
                 it.copy(isStreaming = false, isPaused = false, peakLevel = 0f, throughputKbps = 0)
+            }
+        }
+    }
+
+    /**
+     * Localhost-only (127.0.0.1:49213) Bit-Perfect bypass bridge for Audiophile Master mode.
+     * Lets Hires-DAC (or any compatible player) stream true unresampled 44.1/96/192/384 kHz PCM
+     * straight to the Wi-Fi Receiver USB DAC, completely bypassing Android's 48 kHz AudioFlinger mixer!
+     */
+    private fun startLocalBypassServer() {
+        if (localBypassServer != null) return
+        try {
+            val ss = java.net.ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(InetAddress.getLoopbackAddress(), WifiAudioProtocol.PORT_LOCAL_HIRES_BYPASS))
+            }
+            localBypassServer = ss
+            Log.i("WifiHiResLatency", "TX_BYPASS_LISTEN port=127.0.0.1:${WifiAudioProtocol.PORT_LOCAL_HIRES_BYPASS}")
+            localBypassAcceptThread = Thread({
+                try {
+                    while (!ss.isClosed && connected.get() && activeStreamProfile == StreamProfile.AUDIOPHILE_MASTER) {
+                        val client = try { ss.accept() } catch (_: Exception) { break }
+                        val prev = localBypassClient
+                        localBypassClient = client
+                        if (prev != null && prev !== client) {
+                            try { prev.close() } catch (_: Exception) {}
+                        }
+                        Thread({ handleLocalBypassClient(client) }, "HiResBypassClient").start()
+                    }
+                } finally {
+                    try { ss.close() } catch (_: Exception) {}
+                }
+            }, "HiResBypassAccept").apply { isDaemon = true; start() }
+        } catch (e: Exception) {
+            Log.w("WifiHiResLatency", "TX_BYPASS_BIND_ERR ${e.message}")
+        }
+    }
+
+    private fun stopLocalBypassServer() {
+        directBypassActive.set(false)
+        try { localBypassClient?.close() } catch (_: Exception) {}
+        localBypassClient = null
+        try { localBypassServer?.close() } catch (_: Exception) {}
+        localBypassServer = null
+        try { localBypassAcceptThread?.interrupt() } catch (_: Exception) {}
+        localBypassAcceptThread = null
+    }
+
+    private fun handleLocalBypassClient(client: Socket) {
+        var didSendBypassHeader = false
+        try {
+            client.tcpNoDelay = true
+            client.soTimeout = 4000
+            val inp = DataInputStream(BufferedInputStream(client.getInputStream(), 65536))
+            var srcRateHz = 0
+            var targetWireRateHz = 0
+            var wireFormat = WifiAudioProtocol.WIRE_PCM_F32_LE
+            var channels = 2
+            var bitDepth = 24
+            var bytesInWindow = 0L
+            var windowStartMs = System.currentTimeMillis()
+            var lastDiagMs = System.currentTimeMillis()
+            var peakSmooth = 0f
+            var chunkCount = 0
+
+            while (!client.isClosed && connected.get() && activeStreamProfile == StreamProfile.AUDIOPHILE_MASTER) {
+                val pkt = WifiAudioProtocol.readPacket(inp)
+                when (pkt.type) {
+                    WifiAudioProtocol.TYPE_STREAM_HEADER -> {
+                        val incoming = WifiAudioProtocol.StreamHeaderPayload.fromJsonBytes(pkt.payload, pkt.length)
+                        val srcFmt = incoming.format
+                        srcRateHz = srcFmt.sampleRateHz
+                        wireFormat = srcFmt.wireFormat
+                        channels = srcFmt.channels.coerceIn(1, 2)
+                        bitDepth = srcFmt.bitDepth.coerceIn(16, 32)
+
+                        // Match Receiver DAC max hardware rate cleanly via anti-aliased integer decimation
+                        // (e.g. 192 kHz -> 96 kHz for DAC-X6, keeping full 192/384 kHz for UAC2 DACs!)
+                        val remote = BridgeStateRepository.senderTelemetry.value.remoteTelemetry
+                        val dacMaxRate = remote?.maxSampleRateHz?.takeIf { it > 0 }
+                            ?: remote?.supportedRatesHz?.maxOrNull() ?: 0
+                        val ratio = com.wifihires.audio.audio.AntiAliasDecimator.computeRatio(srcRateHz, dacMaxRate)
+                        targetWireRateHz = if (ratio >= 2) srcRateHz / ratio else srcRateHz
+
+                        val wireFmtObj = srcFmt.copy(
+                            sampleRateHz = targetWireRateHz,
+                            bitDepth = bitDepth,
+                            channels = channels,
+                            wireFormat = wireFormat,
+                            captureMode = "DIRECT_HIRES_BYPASS",
+                            transportRateHz = targetWireRateHz,
+                            transportBitDepth = bitDepth
+                        )
+                        val displayFmtObj = srcFmt.copy(
+                            sampleRateHz = srcRateHz,
+                            bitDepth = bitDepth,
+                            channels = channels,
+                            wireFormat = wireFormat,
+                            captureMode = "DIRECT_HIRES_BYPASS",
+                            transportRateHz = targetWireRateHz,
+                            transportBitDepth = bitDepth
+                        )
+                        directBypassActive.set(true)
+                        didSendBypassHeader = true
+                        sendHeader(
+                            WifiAudioProtocol.StreamHeaderPayload(
+                                format = wireFmtObj,
+                                senderName = BridgeStateRepository.deviceDisplayName(),
+                                targetBufferMs = 180,
+                                profile = StreamProfile.AUDIOPHILE_MASTER
+                            )
+                        )
+                        BridgeStateRepository.updateSenderTelemetry {
+                            it.copy(
+                                isStreaming = true,
+                                mode = SenderMode.SYSTEM_LIVE,
+                                activeFormat = displayFmtObj,
+                                captureBackendLabel = "Hires-DAC Bypass (${srcRateHz / 1000.0}→${targetWireRateHz / 1000.0} kHz)"
+                            )
+                        }
+                        BridgeStateRepository.appendLog(
+                            "Bypass Hi-Res trực tiếp từ ${srcFmt.sourceAppLabel.ifBlank { "Hires-DAC" }}: ${srcRateHz / 1000.0} kHz -> ${targetWireRateHz / 1000.0} kHz / $bitDepth-bit"
+                        )
+                        Log.i(
+                            "WifiHiResLatency",
+                            "TX_BYPASS_START src=${srcRateHz}Hz/${bitDepth}b wire=${targetWireRateHz}Hz dacMax=${dacMaxRate}Hz ratio=$ratio"
+                        )
+                    }
+                    WifiAudioProtocol.TYPE_AUDIO_DATA -> {
+                        if (!didSendBypassHeader || !directBypassActive.get()) continue
+                        val (outBuf, outLen) = com.wifihires.audio.audio.AntiAliasDecimator.decimate(
+                            data = pkt.payload,
+                            offset = 0,
+                            byteLen = pkt.length,
+                            srcRateHz = srcRateHz,
+                            hwRateHz = targetWireRateHz,
+                            wireFormat = wireFormat,
+                            channels = channels
+                        )
+                        if (outLen > 0) {
+                            sendAudioData(outBuf, 0, outLen)
+                            bytesInWindow += outLen
+                            chunkCount++
+                            val peak = WifiAudioProtocol.computePeakLevel(outBuf, 0, outLen, wireFormat)
+                            peakSmooth = maxOf(peak, peakSmooth * 0.85f)
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - windowStartMs >= 500L) {
+                            val elapsed = (now - windowStartMs).coerceAtLeast(1L)
+                            val kbps = ((bytesInWindow * 8L) / elapsed).toInt()
+                            bytesInWindow = 0L
+                            windowStartMs = now
+                            BridgeStateRepository.updateSenderTelemetry {
+                                it.copy(throughputKbps = kbps, peakLevel = peakSmooth)
+                            }
+                        }
+                        if (now - lastDiagMs >= 2000L) {
+                            lastDiagMs = now
+                            val st = BridgeStateRepository.senderTelemetry.value
+                            Log.i(
+                                "WifiHiResLatency",
+                                "TX_STAT mode=BYPASS_HIRES chunks=$chunkCount srcRate=$srcRateHz wireRate=$targetWireRateHz rttMs=${st.rttMs} kbps=${st.throughputKbps} remoteBufMs=${st.remoteTelemetry?.bufferMs ?: -1} remoteDrop=${st.remoteTelemetry?.underruns ?: -1}"
+                            )
+                            chunkCount = 0
+                        }
+                    }
+                    WifiAudioProtocol.TYPE_CONTROL -> {
+                        val json = String(pkt.payload, 0, pkt.length, Charsets.UTF_8)
+                        if (json.contains("STOP")) {
+                            break
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.i("WifiHiResLatency", "TX_BYPASS_END reason=${e.javaClass.simpleName}:${e.message}")
+        } finally {
+            try { client.close() } catch (_: Exception) {}
+            if (localBypassClient === client) {
+                localBypassClient = null
+                directBypassActive.set(false)
+                // Seamlessly return to AudioPlaybackCapture so other apps keep streaming!
+                val sysHdr = lastSystemLiveHeader
+                if (didSendBypassHeader && connected.get() && streaming.get() && sysHdr != null && activeStreamProfile == StreamProfile.AUDIOPHILE_MASTER) {
+                    sendHeader(sysHdr)
+                    BridgeStateRepository.updateSenderTelemetry {
+                        it.copy(
+                            activeFormat = sysHdr.format,
+                            captureBackendLabel = "${StreamProfile.AUDIOPHILE_MASTER.label} · ${systemCapturer?.backendLabel.orEmpty()}"
+                        )
+                    }
+                    Log.i("WifiHiResLatency", "TX_BYPASS_FALLBACK_TO_SYSTEM_LIVE")
+                }
             }
         }
     }

@@ -18,6 +18,7 @@ object WifiAudioProtocol {
     const val PORT_DISCOVERY: Int = 49210
     const val PORT_STREAM: Int = 49211
     const val PORT_UDP_LIVE: Int = 49212
+    const val PORT_LOCAL_HIRES_BYPASS: Int = 49213
     const val UDP_HEADER_BYTES: Int = 16
     const val MAX_PACKET_BYTES: Int = 2 * 1024 * 1024
 

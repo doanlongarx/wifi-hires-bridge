@@ -423,8 +423,16 @@ class HiResReceiverService : Service() {
                         val header = WifiAudioProtocol.StreamHeaderPayload.fromJsonBytes(packet.payload, packet.length)
                         val rawHeaderFmt = header.format
                         transportFormat = rawHeaderFmt
+                        val isDirectBypass = rawHeaderFmt.captureMode == "DIRECT_HIRES_BYPASS"
                         val mergedFmt = if (rawHeaderFmt.captureMode == "SYSTEM_LIVE" && lastRemoteNowPlaying != null) {
                             com.wifihires.audio.sender.ActiveMediaMetadataWatcher.mergeFormatWithNowPlaying(rawHeaderFmt, lastRemoteNowPlaying)
+                        } else if (isDirectBypass && lastRemoteNowPlaying != null) {
+                            // Never let NowPlayingMeta overwrite true native bypass sampleRateHz/bitDepth!
+                            rawHeaderFmt.copy(
+                                title = rawHeaderFmt.title.ifBlank { lastRemoteNowPlaying?.title.orEmpty() },
+                                artist = rawHeaderFmt.artist.ifBlank { lastRemoteNowPlaying?.artist.orEmpty() },
+                                sourceAppLabel = rawHeaderFmt.sourceAppLabel.ifBlank { lastRemoteNowPlaying?.sourceAppLabel.orEmpty() }
+                            )
                         } else {
                             rawHeaderFmt
                         }
@@ -435,12 +443,13 @@ class HiResReceiverService : Service() {
                             BridgeStateRepository.setStreamProfile(this, incomingProfile)
                             refreshActiveNotification()
                         }
-                        val live = rawHeaderFmt.captureMode == "SYSTEM_LIVE"
-                        val tcpLive = live && (incomingProfile.useTcpForLive || rawHeaderFmt.wireFormat == WifiAudioProtocol.WIRE_PCM_F32_LE)
+                        val live = rawHeaderFmt.captureMode == "SYSTEM_LIVE" || isDirectBypass
+                        val tcpLive = live && (isDirectBypass || incomingProfile.useTcpForLive || rawHeaderFmt.wireFormat == WifiAudioProtocol.WIRE_PCM_F32_LE)
                         isLiveMode.set(live)
                         useTcpLiveMode.set(tcpLive)
                         targetBufferMs.set(
-                            if (tcpLive) header.targetBufferMs.coerceIn(80, 300)
+                            if (isDirectBypass) header.targetBufferMs.coerceIn(140, 320)
+                            else if (tcpLive) header.targetBufferMs.coerceIn(80, 300)
                             else if (live) header.targetBufferMs.coerceIn(12, 120)
                             else header.targetBufferMs.coerceIn(40, 300)
                         )
@@ -1012,22 +1021,15 @@ class HiResReceiverService : Service() {
         wireFormat: Int,
         channels: Int
     ): Pair<ByteArray, Int> {
-        if (wireFormat == WifiAudioProtocol.WIRE_DOP_S24_IN_S32) return data to byteLen
-        if (hwRateHz <= 0 || srcRateHz <= hwRateHz || channels <= 0) return data to byteLen
-        val ratio = Math.round(srcRateHz.toDouble() / hwRateHz.toDouble()).toInt()
-        if (ratio < 2 || Math.abs(srcRateHz.toDouble() / ratio - hwRateHz.toDouble()) > 10.0) {
-            return data to byteLen
-        }
-        val frameBytes = WifiAudioProtocol.bytesPerSample(wireFormat) * channels
-        if (frameBytes <= 0) return data to byteLen
-        val inFrames = byteLen / frameBytes
-        val outFrames = inFrames / ratio
-        if (outFrames <= 0) return data to byteLen
-        val out = ByteArray(outFrames * frameBytes)
-        for (f in 0 until outFrames) {
-            System.arraycopy(data, f * ratio * frameBytes, out, f * frameBytes, frameBytes)
-        }
-        return out to out.size
+        return com.wifihires.audio.audio.AntiAliasDecimator.decimate(
+            data = data,
+            offset = 0,
+            byteLen = byteLen,
+            srcRateHz = srcRateHz,
+            hwRateHz = hwRateHz,
+            wireFormat = wireFormat,
+            channels = channels
+        )
     }
 
     private fun estimateBufferMs(): Int {

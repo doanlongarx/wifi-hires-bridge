@@ -139,7 +139,9 @@ object DacCatalogLookup {
     fun formatTransportMetric(
         fmt: AudioFormatInfo?,
         profile: StreamProfile,
-        throughputKbps: Int = 0
+        throughputKbps: Int = 0,
+        lockedRateHz: Int = 0,
+        lockedBitDepth: Int = 0
     ): Pair<String, String> {
         if (fmt == null) {
             val expectedBits = if (profile.preferHighBitCapture) "24-bit+" else "16-bit"
@@ -147,18 +149,38 @@ object DacCatalogLookup {
             return "Thực tế · ${profile.label}" to "48 kHz/$expectedBits ($proto)"
         }
         val isSysLive = fmt.captureMode == "SYSTEM_LIVE"
-        val wireRate = if (fmt.transportRateHz > 0) fmt.transportRateHz else fmt.sampleRateHz
-        val wireBit = if (fmt.transportBitDepth > 0) fmt.transportBitDepth else fmt.bitDepth
+        val isBypass = fmt.captureMode == "DIRECT_HIRES_BYPASS"
+        val wireRate = when {
+            lockedRateHz > 0 && !isSysLive -> lockedRateHz
+            fmt.transportRateHz > 0 -> fmt.transportRateHz
+            else -> fmt.sampleRateHz
+        }
+        val wireBit = when {
+            lockedBitDepth > 0 && !isSysLive -> lockedBitDepth
+            fmt.transportBitDepth > 0 -> fmt.transportBitDepth
+            else -> fmt.bitDepth
+        }
         val isFloatWire = isSysLive && (fmt.wireFormat == WifiAudioProtocol.WIRE_PCM_F32_LE || profile.useTcpForLive)
         val kbpsPart = if (throughputKbps > 0) " · $throughputKbps kbps" else ""
-        return if (!isSysLive) {
-            val label = if (fmt.isDsd && fmt.dsdRateHz > 0) "DSD${fmt.dsdRateHz / 44100}" else "${formatKhz(wireRate)}/$wireBit-bit"
-            "Thực tế · Bit-Perfect File$kbpsPart" to label
-        } else if (isFloatWire) {
-            "Thực tế · TCP Float32$kbpsPart" to "${formatKhz(wireRate)}/24-bit+"
-        } else {
-            val proto = "UDP ${profile.targetLatencyMs}ms"
-            "Thực tế · $proto$kbpsPart" to "${formatKhz(wireRate)}/${wireBit.coerceAtMost(16)}-bit"
+        return when {
+            isBypass -> {
+                "Thực tế · Bypass TCP$kbpsPart" to "${formatKhz(wireRate)}/$wireBit-bit"
+            }
+            !isSysLive -> {
+                val label = if (fmt.isDsd && fmt.dsdRateHz > 0 && lockedRateHz <= 0) {
+                    "DSD${fmt.dsdRateHz / 44100}"
+                } else {
+                    "${formatKhz(wireRate)}/$wireBit-bit"
+                }
+                "Thực tế · Bit-Perfect File$kbpsPart" to label
+            }
+            isFloatWire -> {
+                "Thực tế · TCP Float32$kbpsPart" to "${formatKhz(wireRate)}/24-bit+"
+            }
+            else -> {
+                val proto = "UDP ${profile.targetLatencyMs}ms"
+                "Thực tế · $proto$kbpsPart" to "${formatKhz(wireRate)}/${wireBit.coerceAtMost(16)}-bit"
+            }
         }
     }
 }
