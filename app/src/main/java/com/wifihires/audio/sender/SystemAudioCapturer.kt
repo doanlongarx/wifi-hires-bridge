@@ -89,13 +89,14 @@ class SystemAudioCapturer {
         mediaProjection: MediaProjection?,
         requestedSampleRateHz: Int,
         preferRootCapture: Boolean,
-        preferHighBitFloat: Boolean = false
+        preferHighBitFloat: Boolean = false,
+        prefer24BitPacked: Boolean = false
     ): Boolean {
         stop()
 
         // 1. Android 10+ AudioPlaybackCapture when MediaProjection is provided (and not preferring REMOTE_SUBMIX)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaProjection != null && !preferRootCapture) {
-            if (tryStartPlaybackCapture(mediaProjection, requestedSampleRateHz, preferHighBitFloat)) {
+            if (tryStartPlaybackCapture(mediaProjection, requestedSampleRateHz, preferHighBitFloat, prefer24BitPacked)) {
                 return true
             }
         }
@@ -107,7 +108,7 @@ class SystemAudioCapturer {
 
         // 3. Fallback to MediaProjection if available
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaProjection != null) {
-            if (tryStartPlaybackCapture(mediaProjection, requestedSampleRateHz, preferHighBitFloat)) {
+            if (tryStartPlaybackCapture(mediaProjection, requestedSampleRateHz, preferHighBitFloat, prefer24BitPacked)) {
                 return true
             }
         }
@@ -184,7 +185,8 @@ class SystemAudioCapturer {
     private fun tryStartPlaybackCapture(
         projection: MediaProjection,
         requestedRate: Int,
-        preferHighBitFloat: Boolean
+        preferHighBitFloat: Boolean,
+        prefer24BitPacked: Boolean
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
 
@@ -193,15 +195,19 @@ class SystemAudioCapturer {
         } else {
             listOf(48000, requestedRate, 44100).distinct()
         }
-        // Audiophile Master prefers Float32 (24-bit+ dynamic range over TCP Bit-Exact).
-        // Movie / Music Video use PCM 16-bit @ 48 kHz for AirPlay2 UDP 4ms XOR-FEC + NACK!
-        val candidateEncodings = if (preferHighBitFloat) {
-            listOf(
+        // - Audiophile Master: Float32 (24-bit+ dynamic range over TCP Bit-Exact).
+        // - Music Video: Float32 capture packed to WIRE_PCM_S24_LE (24-bit / 48 kHz = 1,172 B UDP < 1,472 B MTU!).
+        // - Movie: PCM 16-bit @ 48 kHz for ultra-low 20ms AirPlay2 UDP XOR-FEC + NACK.
+        val candidateEncodings = when {
+            preferHighBitFloat -> listOf(
                 AudioFormat.ENCODING_PCM_FLOAT to (WifiAudioProtocol.WIRE_PCM_F32_LE to 24),
                 AudioFormat.ENCODING_PCM_16BIT to (WifiAudioProtocol.WIRE_PCM_S16_LE to 16)
             )
-        } else {
-            listOf(
+            prefer24BitPacked -> listOf(
+                AudioFormat.ENCODING_PCM_FLOAT to (WifiAudioProtocol.WIRE_PCM_S24_LE to 24),
+                AudioFormat.ENCODING_PCM_16BIT to (WifiAudioProtocol.WIRE_PCM_S16_LE to 16)
+            )
+            else -> listOf(
                 AudioFormat.ENCODING_PCM_16BIT to (WifiAudioProtocol.WIRE_PCM_S16_LE to 16),
                 AudioFormat.ENCODING_PCM_FLOAT to (WifiAudioProtocol.WIRE_PCM_F32_LE to 24)
             )
@@ -250,10 +256,10 @@ class SystemAudioCapturer {
                             artist = "Mọi ứng dụng trên ${BridgeStateRepository.deviceDisplayName()}",
                             captureMode = "SYSTEM_LIVE"
                         )
-                        backendLabel = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                            "AudioPlaybackCapture Float32 (${rate / 1000.0} kHz)"
-                        } else {
-                            "AudioPlaybackCapture PCM 16-bit (${rate / 1000.0} kHz)"
+                        backendLabel = when (wireFmt) {
+                            WifiAudioProtocol.WIRE_PCM_F32_LE -> "AudioPlaybackCapture Float32 (${rate / 1000.0} kHz)"
+                            WifiAudioProtocol.WIRE_PCM_S24_LE -> "AudioPlaybackCapture PCM 24-bit (${rate / 1000.0} kHz)"
+                            else -> "AudioPlaybackCapture PCM 16-bit (${rate / 1000.0} kHz)"
                         }
                         BridgeStateRepository.appendLog("Bắt âm thanh hệ thống: $backendLabel")
                         return true
@@ -274,20 +280,38 @@ class SystemAudioCapturer {
      */
     fun readChunk(outBuf: ByteArray, framesRequested: Int = 512): Int {
         val rec = audioRecord ?: return -1
-        return if (activeFormat.wireFormat == WifiAudioProtocol.WIRE_PCM_F32_LE) {
-            val neededFloats = minOf(framesRequested * 2, outBuf.size / 4)
-            if (floatScratch.size < neededFloats) floatScratch = FloatArray(neededFloats)
-            val readFloats = rec.read(floatScratch, 0, neededFloats, AudioRecord.READ_BLOCKING)
-            if (readFloats <= 0) return -1
-            val bb = ByteBuffer.wrap(outBuf, 0, readFloats * 4).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until readFloats) {
-                bb.putFloat(floatScratch[i])
+        return when (activeFormat.wireFormat) {
+            WifiAudioProtocol.WIRE_PCM_F32_LE -> {
+                val neededFloats = minOf(framesRequested * 2, outBuf.size / 4)
+                if (floatScratch.size < neededFloats) floatScratch = FloatArray(neededFloats)
+                val readFloats = rec.read(floatScratch, 0, neededFloats, AudioRecord.READ_BLOCKING)
+                if (readFloats <= 0) return -1
+                val bb = ByteBuffer.wrap(outBuf, 0, readFloats * 4).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until readFloats) {
+                    bb.putFloat(floatScratch[i])
+                }
+                readFloats * 4
             }
-            readFloats * 4
-        } else {
-            val bytesToRead = minOf(framesRequested * 4, outBuf.size)
-            val read = rec.read(outBuf, 0, bytesToRead, AudioRecord.READ_BLOCKING)
-            if (read <= 0) -1 else read
+            WifiAudioProtocol.WIRE_PCM_S24_LE -> {
+                val neededFloats = minOf(framesRequested * 2, outBuf.size / 3)
+                if (floatScratch.size < neededFloats) floatScratch = FloatArray(neededFloats)
+                val readFloats = rec.read(floatScratch, 0, neededFloats, AudioRecord.READ_BLOCKING)
+                if (readFloats <= 0) return -1
+                var o = 0
+                for (i in 0 until readFloats) {
+                    val s = floatScratch[i].coerceIn(-1.0f, 1.0f)
+                    val v = Math.round(s * 8388607.0).toInt().coerceIn(-8388608, 8388607)
+                    outBuf[o++] = (v and 0xFF).toByte()
+                    outBuf[o++] = ((v shr 8) and 0xFF).toByte()
+                    outBuf[o++] = ((v shr 16) and 0xFF).toByte()
+                }
+                o
+            }
+            else -> {
+                val bytesToRead = minOf(framesRequested * 4, outBuf.size)
+                val read = rec.read(outBuf, 0, bytesToRead, AudioRecord.READ_BLOCKING)
+                if (read <= 0) -1 else read
+            }
         }
     }
 

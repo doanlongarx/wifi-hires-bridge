@@ -160,6 +160,7 @@ enum class StreamProfile(
     val useTcpForLive: Boolean,
     val lowLatencyUsb: Boolean,
     val preferHighBitCapture: Boolean,
+    val prefer24BitUdp: Boolean,
     val emaDeadbandMs: Double
 ) {
     MOVIE(
@@ -172,18 +173,20 @@ enum class StreamProfile(
         useTcpForLive = false,
         lowLatencyUsb = true,
         preferHighBitCapture = false,
+        prefer24BitUdp = false,
         emaDeadbandMs = 6.0
     ),
     MUSIC_VIDEO(
         label = "Music Video",
         notifLabel = "Music Video",
         subtitle = "Đồng bộ hình tiếng 48ms · Tối ưu chất lượng nhạc tốt nhất trong khả năng",
-        shortSpec = "48ms · Cân bằng",
-        maxFormatSpec = "Tối đa Live: 48 kHz / 16-bit · File gốc theo DAC",
+        shortSpec = "48ms · 24-bit",
+        maxFormatSpec = "Tối đa Live: 48 kHz / 24-bit · UDP 48ms · File gốc theo DAC",
         targetLatencyMs = 48,
         useTcpForLive = false,
         lowLatencyUsb = true,
         preferHighBitCapture = false,
+        prefer24BitUdp = true,
         emaDeadbandMs = 14.0
     ),
     AUDIOPHILE_MASTER(
@@ -191,11 +194,12 @@ enum class StreamProfile(
         notifLabel = "Audiophile",
         subtitle = "Đường truyền TCP Bit-Exact tối đa · 0 resample · Chất lượng cao nhất",
         shortSpec = "Bit-Exact · 180ms",
-        maxFormatSpec = "Hires-DAC Bypass: tới 384 kHz/32b · App khác: 48 kHz/24b+ · File: DSD",
+        maxFormatSpec = "Bypass: 384 kHz/24b Float32 · File: 384 kHz/32b & DSD128 DoP",
         targetLatencyMs = 180,
         useTcpForLive = true,
         lowLatencyUsb = false,
         preferHighBitCapture = true,
+        prefer24BitUdp = false,
         emaDeadbandMs = 999.0
     );
 

@@ -179,7 +179,8 @@ object DacCatalogLookup {
             }
             else -> {
                 val proto = "UDP ${profile.targetLatencyMs}ms"
-                "Thực tế · $proto$kbpsPart" to "${formatKhz(wireRate)}/${wireBit.coerceAtMost(16)}-bit"
+                val actualBit = if (fmt.wireFormat == WifiAudioProtocol.WIRE_PCM_S24_LE) 24 else wireBit.coerceAtMost(16)
+                "Thực tế · $proto$kbpsPart" to "${formatKhz(wireRate)}/$actualBit-bit"
             }
         }
     }

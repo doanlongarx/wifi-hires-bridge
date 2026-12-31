@@ -195,4 +195,107 @@ object AirPlay2LiveEngine {
         b[off] = (v and 0xFF).toByte()
         b[off + 1] = ((v shr 8) and 0xFF).toByte()
     }
+
+    /**
+     * Smooth fractional ASRC resampler for 24-bit packed LE stereo PCM (6 bytes/frame).
+     * Used by Music Video UDP 48ms mode so each 4ms packet is 1,152 bytes (+20B header = 1,172B < 1,472B MTU).
+     */
+    fun resampleStereoS24Le(
+        src: ByteArray,
+        srcLen: Int,
+        outFrames: Int,
+        lastLR: IntArray,
+        outBuf: ByteArray
+    ): Int {
+        val inFrames = srcLen / 6
+        if (inFrames <= 0 || outFrames <= 0) return 0
+
+        if (inFrames == outFrames) {
+            System.arraycopy(src, 0, outBuf, 0, srcLen)
+            val off = (inFrames - 1) * 6
+            lastLR[0] = readS24Le(src, off)
+            lastLR[1] = readS24Le(src, off + 3)
+            return srcLen
+        }
+
+        val neededBytes = outFrames * 6
+        if (outBuf.size < neededBytes) return 0
+
+        val prevL = lastLR[0]
+        val prevR = lastLR[1]
+        val step = inFrames.toDouble() / outFrames.toDouble()
+
+        for (i in 0 until outFrames) {
+            val pos = (i + 1) * step - 1.0
+            val idx0 = kotlin.math.floor(pos).toInt()
+            val frac = pos - idx0
+            val idx1 = (idx0 + 1).coerceAtMost(inFrames - 1)
+
+            val l0 = if (idx0 < 0) prevL else readS24Le(src, idx0 * 6)
+            val r0 = if (idx0 < 0) prevR else readS24Le(src, idx0 * 6 + 3)
+            val l1 = if (idx1 < 0) prevL else readS24Le(src, idx1 * 6)
+            val r1 = if (idx1 < 0) prevR else readS24Le(src, idx1 * 6 + 3)
+
+            val outL = (l0 + (l1 - l0) * frac).toInt().coerceIn(-8388608, 8388607)
+            val outR = (r0 + (r1 - r0) * frac).toInt().coerceIn(-8388608, 8388607)
+            writeS24Le(outBuf, i * 6, outL)
+            writeS24Le(outBuf, i * 6 + 3, outR)
+        }
+
+        val endOff = (inFrames - 1) * 6
+        lastLR[0] = readS24Le(src, endOff)
+        lastLR[1] = readS24Le(src, endOff + 3)
+        return neededBytes
+    }
+
+    /**
+     * Smooth anti-pop Cosine PLC for 24-bit packed LE stereo PCM.
+     */
+    fun generateSmoothPlcS24Le(
+        frames: Int,
+        lastLR: IntArray,
+        outBuf: ByteArray
+    ): Int {
+        val bytes = frames * 6
+        if (outBuf.size < bytes || frames <= 0) return 0
+        val startL = lastLR[0].toDouble()
+        val startR = lastLR[1].toDouble()
+        for (i in 0 until frames) {
+            val gain = 0.5 * (1.0 + cos(PI * (i + 1).toDouble() / frames.toDouble()))
+            val l = (startL * gain).toInt().coerceIn(-8388608, 8388607)
+            val r = (startR * gain).toInt().coerceIn(-8388608, 8388607)
+            writeS24Le(outBuf, i * 6, l)
+            writeS24Le(outBuf, i * 6 + 3, r)
+        }
+        lastLR[0] = 0
+        lastLR[1] = 0
+        return bytes
+    }
+
+    /**
+     * Applies a short cosine fade-in after PLC recovery on 24-bit packed LE stereo PCM.
+     */
+    fun applyFadeInS24Le(buf: ByteArray, length: Int, fadeFrames: Int = 64) {
+        val totalFrames = length / 6
+        val n = minOf(totalFrames, fadeFrames)
+        for (i in 0 until n) {
+            val gain = 0.5 * (1.0 - cos(PI * i.toDouble() / n.toDouble()))
+            val l = (readS24Le(buf, i * 6) * gain).toInt().coerceIn(-8388608, 8388607)
+            val r = (readS24Le(buf, i * 6 + 3) * gain).toInt().coerceIn(-8388608, 8388607)
+            writeS24Le(buf, i * 6, l)
+            writeS24Le(buf, i * 6 + 3, r)
+        }
+    }
+
+    private fun readS24Le(b: ByteArray, off: Int): Int {
+        return (b[off].toInt() and 0xFF) or
+            ((b[off + 1].toInt() and 0xFF) shl 8) or
+            (b[off + 2].toInt() shl 16)
+    }
+
+    private fun writeS24Le(b: ByteArray, off: Int, v: Int) {
+        b[off] = (v and 0xFF).toByte()
+        b[off + 1] = ((v shr 8) and 0xFF).toByte()
+        b[off + 2] = ((v shr 16) and 0xFF).toByte()
+    }
 }

@@ -50,6 +50,15 @@ class LiveReorderBuffer(
     private var playSeq = 0
     private var highestSeq = -1
     private var expectedPayloadLen = DEFAULT_FRAMES * 4
+    @Volatile private var wireFormat: Int = WifiAudioProtocol.WIRE_PCM_S16_LE
+
+    fun setWireFormat(fmt: Int) {
+        synchronized(lock) {
+            wireFormat = fmt
+            val bpf = if (fmt == WifiAudioProtocol.WIRE_PCM_S24_LE) 6 else 4
+            expectedPayloadLen = DEFAULT_FRAMES * bpf
+        }
+    }
 
     // Smooth ASRC + PLC state
     private val lastLR = IntArray(2)
@@ -221,7 +230,9 @@ class LiveReorderBuffer(
             emaBufMs = emaBufMs * (1.0 - alpha) + bufMsNow * alpha
 
             if (slot.present && slot.seq == seq) {
-                val inFrames = slot.length / 4
+                val is24 = (wireFormat == WifiAudioProtocol.WIRE_PCM_S24_LE)
+                val bpf = if (is24) 6 else 4
+                val inFrames = slot.length / bpf
                 // Audiophile Micro-ASRC:
                 // - Inside deadband -> 100% untouched bit-exact PCM (0 resampling!)
                 // - In Audiophile Master mode (deadband >= 500) -> 0 ASRC ever
@@ -236,15 +247,26 @@ class LiveReorderBuffer(
                 }
                 if (outFrames != inFrames) asrcAdjustCount++
 
-                val written = AirPlay2LiveEngine.resampleStereoS16Le(
-                    src = slot.data,
-                    srcLen = slot.length,
-                    outFrames = outFrames,
-                    lastLR = lastLR,
-                    outBuf = outBuf
-                )
+                val written = if (is24) {
+                    AirPlay2LiveEngine.resampleStereoS24Le(
+                        src = slot.data,
+                        srcLen = slot.length,
+                        outFrames = outFrames,
+                        lastLR = lastLR,
+                        outBuf = outBuf
+                    )
+                } else {
+                    AirPlay2LiveEngine.resampleStereoS16Le(
+                        src = slot.data,
+                        srcLen = slot.length,
+                        outFrames = outFrames,
+                        lastLR = lastLR,
+                        outBuf = outBuf
+                    )
+                }
                 if (needsFadeIn && written > 0) {
-                    AirPlay2LiveEngine.applyFadeInS16Le(outBuf, written, fadeFrames = 64)
+                    if (is24) AirPlay2LiveEngine.applyFadeInS24Le(outBuf, written, fadeFrames = 64)
+                    else AirPlay2LiveEngine.applyFadeInS16Le(outBuf, written, fadeFrames = 64)
                     needsFadeIn = false
                 }
                 slot.present = false
@@ -254,10 +276,13 @@ class LiveReorderBuffer(
             }
 
             // Packet is missing at playback deadline!
+            val is24 = (wireFormat == WifiAudioProtocol.WIRE_PCM_S24_LE)
+            val bpf = if (is24) 6 else 4
             if (highestSeq >= playSeq) {
                 // Advance past the missing seq using smooth Cosine PLC fade (NO harsh pop/click!)
-                val frames = (expectedPayloadLen / 4).coerceIn(64, 512)
-                val written = AirPlay2LiveEngine.generateSmoothPlcS16Le(frames, lastLR, outBuf)
+                val frames = (expectedPayloadLen / bpf).coerceIn(64, 512)
+                val written = if (is24) AirPlay2LiveEngine.generateSmoothPlcS24Le(frames, lastLR, outBuf)
+                else AirPlay2LiveEngine.generateSmoothPlcS16Le(frames, lastLR, outBuf)
                 needsFadeIn = true
                 consecutiveStarves = 0
                 plcCount++
@@ -273,8 +298,9 @@ class LiveReorderBuffer(
                 consecutiveStarves = 0
                 prebuffering = true
                 needsFadeIn = true
-                val frames = (expectedPayloadLen / 4).coerceIn(64, 512)
-                val written = AirPlay2LiveEngine.generateSmoothPlcS16Le(frames, lastLR, outBuf)
+                val frames = (expectedPayloadLen / bpf).coerceIn(64, 512)
+                val written = if (is24) AirPlay2LiveEngine.generateSmoothPlcS24Le(frames, lastLR, outBuf)
+                else AirPlay2LiveEngine.generateSmoothPlcS16Le(frames, lastLR, outBuf)
                 return PopResult(bytesWritten = written, isPlc = true, bufferMs = 0)
             }
             return null

@@ -662,7 +662,8 @@ class HiResSenderService : Service() {
             mediaProjection = projection,
             requestedSampleRateHz = settings.systemCaptureRateHz,
             preferRootCapture = settings.useRootSystemCapture,
-            preferHighBitFloat = activeProfile.preferHighBitCapture
+            preferHighBitFloat = activeProfile.preferHighBitCapture,
+            prefer24BitPacked = activeProfile.prefer24BitUdp
         )
 
         if (!ok) {
@@ -1209,6 +1210,7 @@ class HiResSenderService : Service() {
             var lastDiagMs = System.currentTimeMillis()
             var peakSmooth = 0f
             var chunkCount = 0
+            val firDecimator = com.wifihires.audio.audio.AntiAliasDecimator.StreamingFirDecimator()
 
             while (!client.isClosed && connected.get() && activeStreamProfile == StreamProfile.AUDIOPHILE_MASTER) {
                 val pkt = WifiAudioProtocol.readPacket(inp)
@@ -1264,6 +1266,7 @@ class HiResSenderService : Service() {
                         )
                         directBypassActive.set(true)
                         didSendBypassHeader = true
+                        firDecimator.reset()
                         sendHeader(
                             WifiAudioProtocol.StreamHeaderPayload(
                                 format = wireFmtObj,
@@ -1290,7 +1293,7 @@ class HiResSenderService : Service() {
                     }
                     WifiAudioProtocol.TYPE_AUDIO_DATA -> {
                         if (!didSendBypassHeader || !directBypassActive.get()) continue
-                        val (outBuf, outLen) = com.wifihires.audio.audio.AntiAliasDecimator.decimate(
+                        val (outBuf, outLen) = firDecimator.decimate(
                             data = pkt.payload,
                             offset = 0,
                             byteLen = pkt.length,

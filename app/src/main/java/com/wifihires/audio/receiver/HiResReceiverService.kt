@@ -458,6 +458,8 @@ class HiResReceiverService : Service() {
                         playbackActive.set(false)
                         clearAudioQueue()
                         liveReorderBuffer.reset()
+                        liveReorderBuffer.setWireFormat(rawHeaderFmt.wireFormat)
+                        rxFirDecimator.reset()
                         underrunCount.set(0L)
                         trimmedChunkCount.set(0L)
                         udpRxCount.set(0L)
@@ -1013,6 +1015,8 @@ class HiResReceiverService : Service() {
      * when a Receiver DAC's hardware max rate is an integer factor below the source file,
      * preserving exact 1.0x pitch and tempo instead of playing half-speed!
      */
+    private val rxFirDecimator = com.wifihires.audio.audio.AntiAliasDecimator.StreamingFirDecimator()
+
     private fun decimateIfSrcMultipleOfHw(
         data: ByteArray,
         byteLen: Int,
@@ -1021,7 +1025,7 @@ class HiResReceiverService : Service() {
         wireFormat: Int,
         channels: Int
     ): Pair<ByteArray, Int> {
-        return com.wifihires.audio.audio.AntiAliasDecimator.decimate(
+        return rxFirDecimator.decimate(
             data = data,
             offset = 0,
             byteLen = byteLen,
