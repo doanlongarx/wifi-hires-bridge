@@ -1143,7 +1143,8 @@ class HiResSenderService : Service() {
         try {
             val ss = java.net.ServerSocket().apply {
                 reuseAddress = true
-                bind(InetSocketAddress(InetAddress.getLoopbackAddress(), WifiAudioProtocol.PORT_LOCAL_HIRES_BYPASS))
+                // Explicitly bind IPv4 127.0.0.1 (InetAddress.getLoopbackAddress() can return IPv6 ::1 on HarmonyOS!)
+                bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), WifiAudioProtocol.PORT_LOCAL_HIRES_BYPASS))
             }
             localBypassServer = ss
             Log.i("WifiHiResLatency", "TX_BYPASS_LISTEN port=127.0.0.1:${WifiAudioProtocol.PORT_LOCAL_HIRES_BYPASS}")
@@ -1213,7 +1214,14 @@ class HiResSenderService : Service() {
                         val ratio = com.wifihires.audio.audio.AntiAliasDecimator.computeRatio(srcRateHz, dacMaxRate)
                         targetWireRateHz = if (ratio >= 2) srcRateHz / ratio else srcRateHz
 
+                        val np = BridgeStateRepository.nowPlaying.value
+                        val resolvedTitle = srcFmt.title.ifBlank { np?.title.orEmpty() }
+                        val resolvedArtist = srcFmt.artist.ifBlank { np?.artist.orEmpty() }
+                        val resolvedCodec = srcFmt.codecName.ifBlank { np?.sourceCodec.orEmpty() }.ifBlank { "FLAC" }
                         val wireFmtObj = srcFmt.copy(
+                            codecName = resolvedCodec,
+                            title = resolvedTitle,
+                            artist = resolvedArtist,
                             sampleRateHz = targetWireRateHz,
                             bitDepth = bitDepth,
                             channels = channels,
@@ -1223,6 +1231,9 @@ class HiResSenderService : Service() {
                             transportBitDepth = bitDepth
                         )
                         val displayFmtObj = srcFmt.copy(
+                            codecName = resolvedCodec,
+                            title = resolvedTitle,
+                            artist = resolvedArtist,
                             sampleRateHz = srcRateHz,
                             bitDepth = bitDepth,
                             channels = channels,
