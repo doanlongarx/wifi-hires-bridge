@@ -381,6 +381,7 @@ class UsbDacOutputManager(private val context: Context) {
                 // so YouTube/SmartTube/Netflix/Spotify on Mi Box ALWAYS play out through USB!
                 if (usbConnection != null) {
                     closeUsbDirect()
+                    UsbAudioArbitration.broadcastRelease(context, "stream_stopped")
                     BridgeStateRepository.appendLog("Đã nhả USB DAC về hệ thống Android -> mọi app khác xuất qua USB bình thường")
                 }
                 stopFallbackTrack()

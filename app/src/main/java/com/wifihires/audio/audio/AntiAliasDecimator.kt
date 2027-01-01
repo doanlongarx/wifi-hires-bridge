@@ -7,14 +7,15 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Linear-phase Blackman-Harris windowed-sinc FIR low-pass decimator for integer-factor
- * Hi-Res PCM downsampling (e.g. 192 kHz -> 96 kHz = 2:1, 384 kHz -> 96 kHz = 4:1,
+ * Fast zero-allocation linear-phase symmetric Blackman-Harris windowed-sinc FIR decimator
+ * for integer-factor Hi-Res PCM downsampling (e.g. 192 kHz -> 96 kHz = 2:1, 384 kHz -> 96 kHz = 4:1,
  * 176.4 / 352.8 kHz -> 88.2 kHz).
  *
- * Replaces naive 2-tap box averaging (~10 dB stopband rejection, allowing ultrasonic tones
- * like 78 kHz to alias back to 18 kHz) with a steep linear-phase FIR achieving > 90 dB
- * stopband attenuation while keeping 0..20 kHz flat (< 0.05 dB ripple) and preserving exact
- * 1.0x pitch, tempo, and stereo phase.
+ * Optimizations for low-power ARMv7 TV boxes (MiTV, HTC 5G Hub, OBE X7D Pro):
+ * - Symmetric FIR folding: kernel[k] == kernel[taps-1-k] halves multiplies (~24 MACs for 47-tap 2:1).
+ * - Pure Float arithmetic with doubled circular delay line (branch-free inner loop).
+ * - Reusable output ByteArray scratch buffer (0 GC allocations per audio chunk).
+ * - Still preserves 0..20 kHz flat (< 0.1 dB) and suppresses 78 kHz ultrasonic alias > 85 dB.
  */
 object AntiAliasDecimator {
 
@@ -54,20 +55,20 @@ object AntiAliasDecimator {
 
     /**
      * Builds a normalized odd-length linear-phase Blackman-Harris windowed-sinc low-pass kernel
-     * for integer decimation by [ratio]. Normalized cutoff is placed safely below Nyquist / ratio
-     * (`fc = 0.42 / ratio`, e.g. ~40.3 kHz for 192->96 kHz) so transition band finishes before
-     * the fold frequency (48 kHz) with > 90 dB stopband attenuation.
+     * for integer decimation by [ratio]. Normalized cutoff `fc = 0.40 / ratio` (~38.4 kHz for
+     * 192->96 kHz) achieves > 85 dB stopband rejection at 48..96 kHz with flat 0..20 kHz passband.
      */
-    fun buildFirKernel(ratio: Int): DoubleArray {
+    fun buildFirKernel(ratio: Int): FloatArray {
         val r = ratio.coerceAtLeast(2)
         val taps = when {
-            r == 2 -> 63
-            r <= 4 -> 95
-            else -> 127
+            r == 2 -> 47
+            r <= 4 -> 71
+            else -> 95
         }
-        val kernel = DoubleArray(taps)
+        val kernel = FloatArray(taps)
         val center = (taps - 1) * 0.5
         val fc = 0.40 / r.toDouble()
+        val tmp = DoubleArray(taps)
         var sum = 0.0
         for (n in 0 until taps) {
             val x = n - center
@@ -78,43 +79,54 @@ object AntiAliasDecimator {
                 0.14128 * cos(4.0 * PI * ratioN) -
                 0.01168 * cos(6.0 * PI * ratioN)
             val w = sinc * bh
-            kernel[n] = w
+            tmp[n] = w
             sum += w
         }
         val invSum = if (sum > 1e-12) 1.0 / sum else 1.0
         for (n in 0 until taps) {
-            kernel[n] *= invSum
+            kernel[n] = (tmp[n] * invSum).toFloat()
         }
         return kernel
     }
 
     /**
      * Stateful streaming FIR decimator preserving filter delay line across consecutive chunks
-     * so chunk boundaries are 100% seamless with zero clicks or phase discontinuities.
+     * with ZERO per-chunk heap allocation and symmetric folded MAC loop.
      */
     class StreamingFirDecimator {
         private var activeRatio = 1
         private var activeChannels = 0
-        private var kernel = DoubleArray(0)
-        private var history = DoubleArray(0)
+        private var taps = 0
+        private var halfTaps = 0
+        private var kernel = FloatArray(0)
+        // Per-channel doubled circular delay lines: history[ch][pos] == history[ch][pos + taps]
+        private var historyL = FloatArray(0)
+        private var historyR = FloatArray(0)
         private var histPos = 0
         private var phaseAccum = 0
+        private var outScratch = ByteArray(0)
 
         fun reset() {
             activeRatio = 1
             activeChannels = 0
-            kernel = DoubleArray(0)
-            history = DoubleArray(0)
+            taps = 0
+            halfTaps = 0
+            kernel = FloatArray(0)
+            historyL = FloatArray(0)
+            historyR = FloatArray(0)
             histPos = 0
             phaseAccum = 0
         }
 
         private fun ensureConfigured(ratio: Int, channels: Int) {
-            if (ratio == activeRatio && channels == activeChannels && kernel.isNotEmpty()) return
+            if (ratio == activeRatio && channels == activeChannels && taps > 0) return
             activeRatio = ratio
             activeChannels = channels
             kernel = buildFirKernel(ratio)
-            history = DoubleArray(kernel.size * channels)
+            taps = kernel.size
+            halfTaps = taps / 2
+            historyL = FloatArray(taps * 2)
+            historyR = FloatArray(taps * 2)
             histPos = 0
             phaseAccum = 0
         }
@@ -130,60 +142,104 @@ object AntiAliasDecimator {
         ): Pair<ByteArray, Int> {
             if (wireFormat == WifiAudioProtocol.WIRE_DOP_S24_IN_S32) return sliceIfNeeded(data, offset, byteLen)
             val ratio = computeRatio(srcRateHz, hwRateHz)
-            if (ratio < 2 || channels <= 0) return sliceIfNeeded(data, offset, byteLen)
+            if (ratio < 2 || channels !in 1..2) return sliceIfNeeded(data, offset, byteLen)
 
             val bps = WifiAudioProtocol.bytesPerSample(wireFormat)
             val frameBytes = bps * channels
             if (frameBytes <= 0) return sliceIfNeeded(data, offset, byteLen)
             val inFrames = byteLen / frameBytes
-            if (inFrames <= 0) return ByteArray(0) to 0
+            if (inFrames <= 0) return outScratch to 0
 
             ensureConfigured(ratio, channels)
-            val taps = kernel.size
+            val t = taps
+            val half = halfTaps
+            val kArr = kernel
+            val hL = historyL
+            val hR = historyR
+            val centerTap = kArr[half]
+
             val maxOutFrames = (inFrames + phaseAccum) / ratio + 1
-            val out = ByteArray(maxOutFrames * frameBytes)
-            var outCount = 0
+            val neededBytes = maxOutFrames * frameBytes
+            if (outScratch.size < neededBytes) {
+                outScratch = ByteArray(neededBytes)
+            }
+            val out = outScratch
+            var outIdx = 0
+            var pos = histPos
+            var phase = phaseAccum
+            var inIdx = offset
 
-            for (f in 0 until inFrames) {
-                val baseHist = histPos * channels
-                for (c in 0 until channels) {
-                    val idx = offset + (f * channels + c) * bps
-                    history[baseHist + c] = readSampleNormalized(data, idx, wireFormat)
-                }
+            if (channels == 2) {
+                for (f in 0 until inFrames) {
+                    val sL = readSampleFloat(data, inIdx, wireFormat)
+                    val sR = readSampleFloat(data, inIdx + bps, wireFormat)
+                    inIdx += frameBytes
 
-                phaseAccum++
-                if (phaseAccum >= ratio) {
-                    phaseAccum = 0
-                    for (c in 0 until channels) {
-                        var acc = 0.0
-                        var hIdx = histPos
-                        for (k in 0 until taps) {
-                            acc += history[hIdx * channels + c] * kernel[k]
-                            hIdx--
-                            if (hIdx < 0) hIdx = taps - 1
+                    hL[pos] = sL
+                    hL[pos + t] = sL
+                    hR[pos] = sR
+                    hR[pos + t] = sR
+
+                    phase++
+                    if (phase >= ratio) {
+                        phase = 0
+                        // Start right after oldest sample (pos + 1..pos + t in doubled ring)
+                        val base = pos + 1
+                        var accL = hL[base + half] * centerTap
+                        var accR = hR[base + half] * centerTap
+                        var k = 0
+                        var tail = t - 1
+                        while (k < half) {
+                            val hk = kArr[k]
+                            accL += (hL[base + k] + hL[base + tail]) * hk
+                            accR += (hR[base + k] + hR[base + tail]) * hk
+                            k++
+                            tail--
                         }
-                        val oIdx = (outCount * channels + c) * bps
-                        writeSampleNormalized(out, oIdx, acc, wireFormat)
+                        writeSampleFloat(out, outIdx, accL, wireFormat)
+                        writeSampleFloat(out, outIdx + bps, accR, wireFormat)
+                        outIdx += frameBytes
                     }
-                    outCount++
+
+                    pos++
+                    if (pos >= t) pos = 0
                 }
-
-                histPos++
-                if (histPos >= taps) histPos = 0
-            }
-
-            return if (outCount == maxOutFrames) {
-                out to out.size
             } else {
-                val used = outCount * frameBytes
-                out.copyOf(used) to used
+                for (f in 0 until inFrames) {
+                    val sL = readSampleFloat(data, inIdx, wireFormat)
+                    inIdx += bps
+                    hL[pos] = sL
+                    hL[pos + t] = sL
+
+                    phase++
+                    if (phase >= ratio) {
+                        phase = 0
+                        val base = pos + 1
+                        var accL = hL[base + half] * centerTap
+                        var k = 0
+                        var tail = t - 1
+                        while (k < half) {
+                            accL += (hL[base + k] + hL[base + tail]) * kArr[k]
+                            k++
+                            tail--
+                        }
+                        writeSampleFloat(out, outIdx, accL, wireFormat)
+                        outIdx += bps
+                    }
+
+                    pos++
+                    if (pos >= t) pos = 0
+                }
             }
+
+            histPos = pos
+            phaseAccum = phase
+            return out to outIdx
         }
     }
 
     /**
-     * Stateless helper retained for unit tests and single-buffer callers.
-     * Uses the same Blackman-Harris windowed-sinc FIR kernel with zero-phase clamping at boundaries.
+     * Stateless helper retained for single-buffer callers and tests.
      */
     fun decimate(
         data: ByteArray,
@@ -196,7 +252,7 @@ object AntiAliasDecimator {
     ): Pair<ByteArray, Int> {
         if (wireFormat == WifiAudioProtocol.WIRE_DOP_S24_IN_S32) return sliceIfNeeded(data, offset, byteLen)
         val ratio = computeRatio(srcRateHz, hwRateHz)
-        if (ratio < 2 || channels <= 0) return sliceIfNeeded(data, offset, byteLen)
+        if (ratio < 2 || channels !in 1..2) return sliceIfNeeded(data, offset, byteLen)
 
         val bps = WifiAudioProtocol.bytesPerSample(wireFormat)
         val frameBytes = bps * channels
@@ -212,74 +268,76 @@ object AntiAliasDecimator {
         for (f in 0 until outFrames) {
             val centerIn = f * ratio
             for (c in 0 until channels) {
-                var acc = 0.0
+                var acc = 0f
                 for (k in kernel.indices) {
                     val srcF = (centerIn + k - half).coerceIn(0, inFrames - 1)
                     val idx = offset + (srcF * channels + c) * bps
-                    acc += readSampleNormalized(data, idx, wireFormat) * kernel[k]
+                    acc += readSampleFloat(data, idx, wireFormat) * kernel[k]
                 }
                 val oIdx = (f * channels + c) * bps
-                writeSampleNormalized(out, oIdx, acc, wireFormat)
+                writeSampleFloat(out, oIdx, acc, wireFormat)
             }
         }
         return out to out.size
     }
 
-    private fun readSampleNormalized(data: ByteArray, idx: Int, wireFormat: Int): Double = when (wireFormat) {
+    private fun readSampleFloat(data: ByteArray, idx: Int, wireFormat: Int): Float = when (wireFormat) {
         WifiAudioProtocol.WIRE_PCM_F32_LE -> {
             val bits = (data[idx].toInt() and 0xFF) or
                 ((data[idx + 1].toInt() and 0xFF) shl 8) or
                 ((data[idx + 2].toInt() and 0xFF) shl 16) or
                 ((data[idx + 3].toInt() and 0xFF) shl 24)
-            Float.fromBits(bits).toDouble()
+            Float.fromBits(bits)
         }
         WifiAudioProtocol.WIRE_PCM_S32_MSB -> {
             val v = (data[idx].toInt() and 0xFF) or
                 ((data[idx + 1].toInt() and 0xFF) shl 8) or
                 ((data[idx + 2].toInt() and 0xFF) shl 16) or
                 (data[idx + 3].toInt() shl 24)
-            v.toDouble() / 2147483648.0
+            v * (1f / 2147483648f)
         }
         WifiAudioProtocol.WIRE_PCM_S24_LE -> {
             val v = (data[idx].toInt() and 0xFF) or
                 ((data[idx + 1].toInt() and 0xFF) shl 8) or
                 (data[idx + 2].toInt() shl 16)
-            v.toDouble() / 8388608.0
+            v * (1f / 8388608f)
         }
         WifiAudioProtocol.WIRE_PCM_S16_LE -> {
             val v = (data[idx + 1].toInt() shl 8) or (data[idx].toInt() and 0xFF)
-            v.toDouble() / 32768.0
+            v * (1f / 32768f)
         }
-        else -> 0.0
+        else -> 0f
     }
 
-    private fun writeSampleNormalized(out: ByteArray, oIdx: Int, value: Double, wireFormat: Int) {
+    private fun writeSampleFloat(out: ByteArray, oIdx: Int, value: Float, wireFormat: Int) {
+        val clamped = when {
+            value > 1f -> 1f
+            value < -1f -> -1f
+            else -> value
+        }
         when (wireFormat) {
             WifiAudioProtocol.WIRE_PCM_F32_LE -> {
-                val bits = value.toFloat().coerceIn(-1f, 1f).toRawBits()
+                val bits = clamped.toRawBits()
                 out[oIdx] = (bits and 0xFF).toByte()
                 out[oIdx + 1] = ((bits shr 8) and 0xFF).toByte()
                 out[oIdx + 2] = ((bits shr 16) and 0xFF).toByte()
                 out[oIdx + 3] = ((bits shr 24) and 0xFF).toByte()
             }
             WifiAudioProtocol.WIRE_PCM_S32_MSB -> {
-                val v = Math.round(value.coerceIn(-1.0, 1.0) * 2147483647.0)
-                    .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                val v = (clamped * 2147483647.0).toLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
                 out[oIdx] = (v and 0xFF).toByte()
                 out[oIdx + 1] = ((v shr 8) and 0xFF).toByte()
                 out[oIdx + 2] = ((v shr 16) and 0xFF).toByte()
                 out[oIdx + 3] = ((v shr 24) and 0xFF).toByte()
             }
             WifiAudioProtocol.WIRE_PCM_S24_LE -> {
-                val v = Math.round(value.coerceIn(-1.0, 1.0) * 8388607.0)
-                    .coerceIn(-8388608L, 8388607L).toInt()
+                val v = (clamped * 8388607f).toInt().coerceIn(-8388608, 8388607)
                 out[oIdx] = (v and 0xFF).toByte()
                 out[oIdx + 1] = ((v shr 8) and 0xFF).toByte()
                 out[oIdx + 2] = ((v shr 16) and 0xFF).toByte()
             }
             WifiAudioProtocol.WIRE_PCM_S16_LE -> {
-                val v = Math.round(value.coerceIn(-1.0, 1.0) * 32767.0)
-                    .coerceIn(-32768L, 32767L).toInt()
+                val v = (clamped * 32767f).toInt().coerceIn(-32768, 32767)
                 out[oIdx] = (v and 0xFF).toByte()
                 out[oIdx + 1] = ((v shr 8) and 0xFF).toByte()
             }

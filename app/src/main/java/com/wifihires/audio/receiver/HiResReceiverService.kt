@@ -150,13 +150,48 @@ class HiResReceiverService : Service() {
     @Volatile private var currentFormat: AudioFormatInfo? = null
     @Volatile private var transportFormat: AudioFormatInfo? = null
     @Volatile private var lastRemoteNowPlaying: com.wifihires.audio.model.NowPlayingMeta? = null
+    @Volatile private var yieldedUsbToOtherApp = false
+    private var audioFocusRequest: android.media.AudioFocusRequest? = null
+    private lateinit var audioManager: android.media.AudioManager
+
+    private val audioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (focusChange == android.media.AudioManager.AUDIOFOCUS_LOSS) {
+            if (playbackActive.get() || dacManager.currentBackend != OutputBackend.IDLE) {
+                yieldUsbForOtherApp("audioserver_focus_loss", "Ứng dụng khác đang phát âm thanh")
+            }
+        }
+    }
+
+    private val usbYieldReceiver by lazy {
+        UsbAudioArbitration.Receiver(packageName) { owner, reason ->
+            if (playbackActive.get() || dacManager.currentBackend != OutputBackend.IDLE) {
+                yieldUsbForOtherApp(owner, reason)
+            }
+        }
+    }
+
+    private fun yieldUsbForOtherApp(owner: String, reason: String) {
+        yieldedUsbToOtherApp = true
+        paused.set(true)
+        playbackActive.set(false)
+        clearAudioQueue()
+        liveReorderBuffer.reset()
+        dacManager.stopStreamOutput()
+        UsbAudioArbitration.abandonAudioFocus(audioManager, audioFocusRequest, audioFocusListener)
+        audioFocusRequest = null
+        BridgeStateRepository.appendLog("Tự nhường USB DAC cho $owner ($reason)")
+        Log.i("WifiHiResLatency", "RX_USB_YIELD owner=$owner reason=$reason")
+        updateNotification("Đã nhường USB DAC cho ứng dụng khác")
+    }
 
     override fun onCreate() {
         super.onCreate()
         BridgeStateRepository.init(this)
         createNotificationChannel()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
         dacManager = UsbDacOutputManager(this)
         dacManager.startMonitoring()
+        UsbAudioArbitration.registerYieldReceiver(this, usbYieldReceiver)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -297,6 +332,9 @@ class HiResReceiverService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        try { unregisterReceiver(usbYieldReceiver) } catch (_: Exception) {}
+        UsbAudioArbitration.abandonAudioFocus(audioManager, audioFocusRequest, audioFocusListener)
+        audioFocusRequest = null
         stopReceiver()
         dacManager.stopMonitoring()
         scope.cancel()
@@ -468,6 +506,13 @@ class HiResReceiverService : Service() {
                         livePeakSmooth = 0f
 
                         val preferUsb = BridgeStateRepository.settings.value.preferDirectUsbDac
+                        yieldedUsbToOtherApp = false
+                        // Notify own apps (Hires-DAC / Sound-DAC / future apps) & standard AudioFocus apps
+                        // so whichever app starts playing LAST automatically owns the USB DAC with 0 conflict!
+                        if (preferUsb) {
+                            UsbAudioArbitration.broadcastClaim(this, "wifi_hires_stream_start")
+                        }
+                        audioFocusRequest = UsbAudioArbitration.requestAudioFocus(audioManager, audioFocusListener)
                         try { Thread.sleep(25) } catch (_: Exception) {}
                         dacManager.configureStream(
                             sampleRateHz = rawHeaderFmt.sampleRateHz,

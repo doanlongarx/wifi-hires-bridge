@@ -38,6 +38,8 @@ class MediaBridgeNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName.orEmpty()
+        // Ignore self notifications so WifiHiResAudio never triggers recursive MediaSession polling on P60 Pro
+        if (pkg.isEmpty() || pkg.equals(packageName, ignoreCase = true)) return
         if (ActiveMediaMetadataWatcher.isPriorityMusicPackage(pkg)) {
             val extras = sbn.notification?.extras
             val title = extras?.getCharSequence("android.title")?.toString()?.trim().orEmpty()
@@ -46,12 +48,20 @@ class MediaBridgeNotificationListener : NotificationListenerService() {
             if (title.isNotEmpty() || subText.isNotEmpty()) {
                 ActiveMediaMetadataWatcher.onNotificationHint(pkg, title, artist, subText)
             }
+            ActiveMediaMetadataWatcher.refreshSoon(this)
+        } else if (sbn.notification?.extras?.containsKey("android.mediaSession") == true) {
+            ActiveMediaMetadataWatcher.refreshSoon(this)
         }
-        ActiveMediaMetadataWatcher.refreshSoon(this)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        ActiveMediaMetadataWatcher.refreshSoon(this)
+        val pkg = sbn?.packageName.orEmpty()
+        if (pkg.isEmpty() || pkg.equals(packageName, ignoreCase = true)) return
+        if (ActiveMediaMetadataWatcher.isPriorityMusicPackage(pkg) ||
+            sbn?.notification?.extras?.containsKey("android.mediaSession") == true
+        ) {
+            ActiveMediaMetadataWatcher.refreshSoon(this)
+        }
     }
 }
 
@@ -71,6 +81,9 @@ object ActiveMediaMetadataWatcher {
     @Volatile private var lastNotifHint: NotifHint? = null
     @Volatile private var lastEmittedSig: String = ""
     @Volatile private var onChangeCallback: ((NowPlayingMeta?) -> Unit)? = null
+    @Volatile private var cachedHasPerm: Boolean = false
+    @Volatile private var lastPermCheckAtMs: Long = 0L
+    private var pendingRefreshRunnable: Runnable? = null
 
     private data class NotifHint(
         val pkg: String,
@@ -147,12 +160,26 @@ object ActiveMediaMetadataWatcher {
 
     fun refreshSoon(context: Context) {
         val ctx = context.applicationContext
-        mainHandler.postDelayed({ pollNow(ctx) }, 120L)
+        pendingRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            pendingRefreshRunnable = null
+            pollNow(ctx)
+        }
+        pendingRefreshRunnable = r
+        mainHandler.postDelayed(r, 320L)
     }
 
     fun pollNow(context: Context? = appContext) {
         val ctx = context ?: return
-        val hasPerm = hasNotificationListenerAccess(ctx)
+        val nowMs = System.currentTimeMillis()
+        val hasPerm = if (listenerServiceRef != null) {
+            true
+        } else if (nowMs - lastPermCheckAtMs > 5_000L || !cachedHasPerm) {
+            lastPermCheckAtMs = nowMs
+            hasNotificationListenerAccess(ctx).also { cachedHasPerm = it }
+        } else {
+            cachedHasPerm
+        }
         BridgeStateRepository.setNotificationAccessGranted(hasPerm)
         if (!hasPerm) return
 
