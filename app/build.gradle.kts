@@ -13,8 +13,8 @@ android {
         applicationId = "com.wifihires.audio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.4.5"
+        versionCode = 14
+        versionName = "1.4.6"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
