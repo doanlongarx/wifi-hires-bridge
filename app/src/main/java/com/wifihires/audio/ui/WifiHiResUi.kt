@@ -83,6 +83,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,6 +117,7 @@ import androidx.compose.ui.unit.sp
 import com.wifihires.audio.AppSettings
 import com.wifihires.audio.BridgeStateRepository
 import com.wifihires.audio.NotificationUiHelper
+import com.wifihires.audio.R
 import com.wifihires.audio.core.AppUpdater
 import com.wifihires.audio.model.AppRole
 import com.wifihires.audio.model.AudioQualityTier
@@ -579,6 +583,23 @@ private fun DaybaseTopHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Golden-ratio (phi = 1.618) liquid metaball brand mark
+        Box(
+            modifier = Modifier
+                .size(width = 42.dp, height = 34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF13151B))
+                .border(1.dp, Color(0xFF282019), RoundedCornerShape(10.dp))
+                .padding(horizontal = 5.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_brand_mark),
+                contentDescription = "Wi-Fi Hi-Res Bridge Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = if (role == AppRole.SENDER) "Wi-Fi Hi-Res" else "USB DAC Hub",

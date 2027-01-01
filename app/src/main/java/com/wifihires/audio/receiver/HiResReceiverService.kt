@@ -513,7 +513,8 @@ class HiResReceiverService : Service() {
                             UsbAudioArbitration.broadcastClaim(this, "wifi_hires_stream_start")
                         }
                         audioFocusRequest = UsbAudioArbitration.requestAudioFocus(audioManager, audioFocusListener)
-                        try { Thread.sleep(25) } catch (_: Exception) {}
+                        // Give peer apps (Hires-DAC / Sound-DAC / USB DAC Bridge) clean time to close USB fd before claim
+                        try { Thread.sleep(if (preferUsb) 180L else 25L) } catch (_: Exception) {}
                         dacManager.configureStream(
                             sampleRateHz = rawHeaderFmt.sampleRateHz,
                             bitDepth = rawHeaderFmt.bitDepth,
@@ -665,7 +666,13 @@ class HiResReceiverService : Service() {
                 clearAudioQueue()
                 playbackActive.set(false)
                 useTcpLiveMode.set(false)
+                val wasHoldingUsb = dacManager.currentBackend != OutputBackend.IDLE
                 dacManager.stopStreamOutput()
+                UsbAudioArbitration.abandonAudioFocus(audioManager, audioFocusRequest, audioFocusListener)
+                audioFocusRequest = null
+                if (wasHoldingUsb && !yieldedUsbToOtherApp) {
+                    UsbAudioArbitration.broadcastRelease(this, "wifi_hires_session_ended")
+                }
                 currentFormat = null
                 transportFormat = null
                 BridgeStateRepository.updateReceiverTelemetry {
@@ -689,7 +696,13 @@ class HiResReceiverService : Service() {
                 WifiAudioProtocol.CMD_PAUSE -> {
                     paused.set(true)
                     try { Thread.sleep(15) } catch (_: Exception) {}
+                    val wasHoldingUsb = dacManager.currentBackend != OutputBackend.IDLE
                     dacManager.stopStreamOutput()
+                    UsbAudioArbitration.abandonAudioFocus(audioManager, audioFocusRequest, audioFocusListener)
+                    audioFocusRequest = null
+                    if (wasHoldingUsb) {
+                        UsbAudioArbitration.broadcastRelease(this, "wifi_hires_paused")
+                    }
                 }
                 WifiAudioProtocol.CMD_RESUME -> {
                     paused.set(false)
@@ -701,7 +714,13 @@ class HiResReceiverService : Service() {
                     playbackActive.set(false)
                     clearAudioQueue()
                     try { Thread.sleep(15) } catch (_: Exception) {}
+                    val wasHoldingUsb = dacManager.currentBackend != OutputBackend.IDLE
                     dacManager.stopStreamOutput()
+                    UsbAudioArbitration.abandonAudioFocus(audioManager, audioFocusRequest, audioFocusListener)
+                    audioFocusRequest = null
+                    if (wasHoldingUsb) {
+                        UsbAudioArbitration.broadcastRelease(this, "wifi_hires_stopped")
+                    }
                 }
                 WifiAudioProtocol.CMD_VOLUME_DB -> {
                     val db = obj.optDouble("db", 0.0).toFloat()
